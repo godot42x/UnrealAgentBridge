@@ -284,19 +284,31 @@ P6 未做的后果：agent 目前能读（格式化字符串）也能写（typed
 
 ### 已完成项
 
+- 验收 1：**通过**。用 `UAgentWidgetBindingFixture`（带 `Title`(必需) 与 `OptionalHint`(可选)
+  两个 BindWidget 属性）作父类，全程无设计器：`create(compile=false)` → `apply [Title:TextBlock]`
+  → 绑定报告 `Title ok=true`、`OptionalHint` 只给 warning → 编译 `UpToDate`、0 error、0 ensure、已落盘。
+- 验收 2：**通过**。同一父类下把控件命名成 `WrongName`，`apply_widget_tree` **硬失败**：
+  `BindWidget 必需属性没有对应控件：Title（TObjectPtr<UTextBlock>）。请把控件 name 设成属性名（大小写敏感）`，
+  且 `saved` 未出现（未落盘）。
 - 验收 3：**通过**。`CanvasPanel → Overlay → (Image, SizeBox → VerticalBox → TextBlock)`
   六节点全部落地，回读确认 `OverlaySlot=Fill/Fill`、`SizeBoxSlot=Center/Center`、
   `VerticalBoxSlot=Padding(8,8,8,8)`、`TextBlockSlot=Padding(0,0,0,6)`、
   `CanvasPanelSlot=anchors(0,0)-(1,1) offsets 0` 全部与输入一致。
 - 验收 4：**通过**。`dryRun` 返回 `added` 差异且 `applied=false`、`saved=false`。
-- 编译：`create_widget_blueprint` 与 `apply_widget_tree` 均 `status=UpToDate`、`errorCount=0`、
-  ensure 计数 **0**、`GeneratedClass` 正常产出。
-- 抽象类拦截：`parentClass=UserWidget` 被正确拒绝（`UUserWidget` 是抽象类）。
+- 验收 5：**部分**。工具名与参数与 5.8 同名同义，但未做转发表抽象（等真升级时再抽）。
 
-### 未覆盖（需要真实 C++ 基类才能验）
+### 一个必须记住的工作流约束
 
-- 验收 1、2：需要一个带 `meta=(BindWidget)` 的 C++ 控件类。当前 `bindings` 走的是空集合
-  （`CommonUserWidget` 没有 BindWidget 属性），代码路径通了但没有正样本。
+父类带**必需** BindWidget 属性时，空 WBP 编译必然失败（编译器要求必需绑定存在）。
+所以正确顺序是：
+
+```
+create_widget_blueprint(compile=false)   ← 空壳建出来，不编译
+  → apply_widget_tree(...)                ← 一次把绑定控件建齐，它内部会编译
+```
+
+`create_widget_blueprint` 的默认 `compile=true` 在这种父类上会**如设计般失败**，
+错误信息就是编译器的 `A required widget binding 'X' is missing`。看到它不要以为工具坏了。
 
 ## 11. 实施中对原设计的订正
 

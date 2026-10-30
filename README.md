@@ -376,6 +376,8 @@ create_widget_blueprint(assetPath, parentClass, rootPanel)   ← 建资产，父
 - **子节点必须给 `name`**：按名匹配才幂等，否则重跑会重复创建。名字还要与 C++ 侧
   `meta=(BindWidget)` 属性名**完全一致**，否则运行期是 `nullptr` 而编辑器不报错。
 - **`apply_widget_tree` 默认 `dryRun=true`**：它改的是资产结构，静默写错一次比多一次往返贵。
+- **父类带必需 `BindWidget` 时，创建要传 `compile=false`**：空壳 WBP 编译必然失败
+  （`A required widget binding 'X' is missing`），应先建空壳、再由 `apply_widget_tree` 一次把绑定控件建齐。
 
 详细契约（字段表、执行顺序、host 差异）见 `Docs/WidgetWriteTools-Design.md`。
 
