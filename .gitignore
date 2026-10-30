@@ -1,0 +1,49 @@
+# ---- Unreal Engine 生成产物 ----
+Binaries/
+Intermediate/
+Saved/
+DerivedDataCache/
+Build/Receipts/
+*.VC.db
+*.opensdf
+*.opendb
+*.sdf
+*.sln
+*.suo
+
+# ---- 编译产物与调试符号 ----
+*.dll
+*.exe
+*.pdb
+*.lib
+*.exp
+*.obj
+*.o
+*.patch_*
+*.modules
+
+# ---- IDE ----
+.vs/
+.vscode/
+.idea/
+*.DotSettings.user
+compile_commands.json
+.clangd/
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# ---- 操作系统 ----
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- 本地临时文件 ----
+*.log
+*.tmp
+*.bak
+*.orig
