@@ -347,6 +347,11 @@ CreateTempFilename(ProjectSavedDir)  →  写临时文件  →  IFileManager::Mo
 | `import_asset` | `import_asset` | JSON 写回并保存（带两道门禁，支持 `dryRun`） |
 | `create_asset` | `create_asset` | 新建 DataTable / DataAsset / Blueprint |
 | `export_widget_tree` | `export_widget_tree` | 导出 WBP 控件树布局 + BindWidget 反查（可传目录批量） |
+| `create_widget_blueprint` | `create_widget_blueprint` | 新建 WBP（指定父类与根容器），可建完即编译 |
+| `apply_widget_tree` | `apply_widget_tree` | 声明式控件树合并（幂等、`dryRun` 出差异、编译通过才落盘） |
+| `add_widget` | `add_widget` | 往某容器追加一个子控件（`apply_widget_tree` 的单节点简写） |
+| `set_widget_property` | `set_widget_property` | 改既有控件的属性/槽位（布局微调） |
+| `compile_widget_blueprint` | `compile_widget_blueprint` | 编译 WBP + 结构化诊断 + BindWidget 绑定报告 |
 | `find_blueprints` | `find_blueprints` | 按 C++ 类（或蓝图）找所有派生蓝图，重点 WBP |
 | `hot_reload` | `hot_reload` | 编译 C++。编辑器开着走 Live Coding，关着走 `Build.bat`。见「改 C++ 后的重载」 |
 | `hot_reload_status` | `hot_reload_status` | 查 Live Coding 状态（是否可用/正在编译） |
@@ -354,6 +359,25 @@ CreateTempFilename(ProjectSavedDir)  →  写临时文件  →  IFileManager::Mo
 | `run_python` | `run_python` | **逃生舱**：执行任意 Python。默认不暴露，见「Python 逃生舱」 |
 
 所有工具支持 `backend`：`auto`（默认）/ `live` / `offline`。
+
+### UMG 布局搭建（蓝图只放布局，逻辑写 C++/Lua）
+
+```
+create_widget_blueprint(assetPath, parentClass, rootPanel)   ← 建资产，父类必须是具体 UUserWidget 派生类
+  → apply_widget_tree(objectPath, tree, dryRun=true)          ← 先看差异
+  → apply_widget_tree(objectPath, tree, dryRun=false)         ← 实写，自动校验 BindWidget + 编译
+  → compile_widget_blueprint(objectPath)                      ← 需要结构化诊断时再跑
+```
+
+三条容易踩的点：
+
+- **`slot` 用 typed 字段**（`anchors`/`offsets`/`alignment`/`padding`/`hAlign`/`vAlign`/`size`/`row`…），
+  不要照抄 `export_widget_tree` 里的 `LayoutData` 字符串——那是给人看的格式化产物，不可反向解析。
+- **子节点必须给 `name`**：按名匹配才幂等，否则重跑会重复创建。名字还要与 C++ 侧
+  `meta=(BindWidget)` 属性名**完全一致**，否则运行期是 `nullptr` 而编辑器不报错。
+- **`apply_widget_tree` 默认 `dryRun=true`**：它改的是资产结构，静默写错一次比多一次往返贵。
+
+详细契约（字段表、执行顺序、host 差异）见 `Docs/WidgetWriteTools-Design.md`。
 
 `auto` 每次调用前重新探活（走 `GET /agent/health`，该路由不碰 UObject，编辑器忙时也能快速返回）。
 不缓存后端状态——缓存会导致"编辑器明明开着却去跑 commandlet"，让无头进程与编辑器抢同一批 `.uasset`。

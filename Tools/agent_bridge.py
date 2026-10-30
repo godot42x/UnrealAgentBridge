@@ -998,6 +998,135 @@ def tool_definitions(enable_python=False):
             },
         },
         {
+            "name": "create_widget_blueprint",
+            "description": (
+                "新建 WidgetBlueprint 资产（UMG 控件蓝图），可选指定根容器类型。"
+                "用于「C++ UUserWidget 子类已写好、但 WBP 还不存在」的场景，"
+                "配合 apply_widget_tree / add_widget 即可全程不开 UMG 设计器把布局搭出来。"
+                "父类必须已完成 UHT 编译并加载进当前引擎进程。"
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "assetPath": {"type": "string", "description": "长包路径，如 /Game/UI/Inventory/WBP_Inventory"},
+                    "parentClass": {
+                        "type": "string",
+                        "description": "UUserWidget 派生的父类：短名（GTInventoryWidget）或完整路径（/Script/Module.Class）",
+                    },
+                    "rootPanel": {
+                        "type": "string",
+                        "description": "根容器类型，如 CanvasPanel / Overlay / VerticalBox；留空用 CanvasPanel",
+                    },
+                    "onExisting": {"type": "string", "enum": ["fail", "reuse"], "description": "资产已存在时的策略"},
+                    "compile": {"type": "boolean", "description": "默认 true：建完立即编译一次，产出 GeneratedClass"},
+                    "save": {"type": "boolean", "description": "默认 true：编译通过后落盘"},
+                    "dryRun": {"type": "boolean", "description": "true=只报告将要创建什么，不创建"},
+                    "vcsPolicy": _vcs_param(),
+                    "backend": _backend_param(),
+                },
+                "required": ["assetPath", "parentClass"],
+            },
+        },
+        {
+            "name": "apply_widget_tree",
+            "description": (
+                "把一棵声明式控件树合并进 WBP（幂等：按控件名匹配，存在则更新、缺失则新建）。"
+                "默认 dryRun=true，先返回差异摘要；确认无误后传 dryRun=false 实写。"
+                "节点形状与 export_widget_tree 的 rootWidget 一致，可「导出→改 JSON→回灌」。"
+                "slot 用 typed 字段（anchors/offsets/alignment/padding/hAlign…），不要照抄导出里的 LayoutData 字符串。"
+                "写入后自动做 BindWidget 契约校验并编译，编译不通过则不落盘。"
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "objectPath": {"type": "string", "description": "WBP 路径，如 /Game/UI/WBP_Foo.WBP_Foo"},
+                    "tree": {
+                        "type": "object",
+                        "description": (
+                            "节点：{name, class, slot, props, children}。根节点可省略 name（表示沿用现有根）。"
+                            "子节点必须给 name（否则重跑会重复创建）。"
+                        ),
+                    },
+                    "container": {
+                        "type": "string",
+                        "description": "从某个已有容器（按控件名）起算，而不是整棵树的根；此时 tree 描述该容器",
+                    },
+                    "mode": {"type": "string", "enum": ["merge", "replace"], "description": "默认 merge；replace 会丢弃整棵现有树"},
+                    "prune": {"type": "boolean", "description": "默认 false：tree 未提及的既有子控件是否删除"},
+                    "compile": {"type": "boolean", "description": "默认 true"},
+                    "save": {"type": "boolean", "description": "默认 true"},
+                    "dryRun": {"type": "boolean", "description": "默认 true：只比对不写入"},
+                    "vcsPolicy": _vcs_param(),
+                    "backend": _backend_param(),
+                },
+                "required": ["objectPath", "tree"],
+            },
+        },
+        {
+            "name": "add_widget",
+            "description": (
+                "往某个容器控件里追加一个子控件（apply_widget_tree 的单节点简写）。"
+                "新控件追加到末尾；要精确控制顺序与层级请改用 apply_widget_tree。"
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "objectPath": {"type": "string"},
+                    "parent": {"type": "string", "description": "父容器控件名（export_widget_tree 可查）"},
+                    "name": {"type": "string", "description": "新控件名——必须与 C++ 侧 BindWidget 属性名完全一致"},
+                    "class": {"type": "string", "description": "控件类：TextBlock / Image / SizeBox / Overlay / CanvasPanel …"},
+                    "slot": {"type": "object", "description": "槽位布局，字段随父容器类型而定"},
+                    "props": {"type": "object", "description": "控件属性，如 {\"Text\":\"背包\",\"Visibility\":\"SelfHitTestInvisible\"}"},
+                    "compile": {"type": "boolean", "description": "默认 true"},
+                    "save": {"type": "boolean", "description": "默认 true"},
+                    "dryRun": {"type": "boolean", "description": "默认 true"},
+                    "vcsPolicy": _vcs_param(),
+                    "backend": _backend_param(),
+                },
+                "required": ["objectPath", "parent", "name", "class"],
+            },
+        },
+        {
+            "name": "set_widget_property",
+            "description": (
+                "改已存在控件的属性或槽位布局（不增删节点）。用于布局微调："
+                "尺寸覆盖、可见性、颜色、锚点/内边距等。"
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "objectPath": {"type": "string"},
+                    "widget": {"type": "string", "description": "目标控件名"},
+                    "props": {"type": "object", "description": "控件属性，值为 null 表示不改"},
+                    "slot": {"type": "object", "description": "槽位布局，值为 null 表示不改"},
+                    "compile": {"type": "boolean", "description": "默认 true"},
+                    "save": {"type": "boolean", "description": "默认 true"},
+                    "dryRun": {"type": "boolean", "description": "默认 false"},
+                    "vcsPolicy": _vcs_param(),
+                    "backend": _backend_param(),
+                },
+                "required": ["objectPath", "widget"],
+            },
+        },
+        {
+            "name": "compile_widget_blueprint",
+            "description": (
+                "编译 WBP 并返回结构化诊断：编译错误/警告，以及每个 BindWidget 属性绑定到了哪个控件。"
+                "BindWidgetOptional 未绑定只会给警告——那种情况运行期是 nullptr 而编辑器不报错，"
+                "所以改完 UI 建议跑一次这个而不是只看编译是否通过。"
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "objectPath": {"type": "string"},
+                    "save": {"type": "boolean", "description": "默认 true：通过后落盘"},
+                    "vcsPolicy": _vcs_param(),
+                    "backend": _backend_param(),
+                },
+                "required": ["objectPath"],
+            },
+        },
+        {
             "name": "create_asset",
             "description": (
                 "新建资产并保存：DataTable / DataAsset / Blueprint。"
@@ -1205,6 +1334,11 @@ TOOL_TO_ENGINE = {
     "import_asset": "import_asset",
     "create_asset": "create_asset",
     "export_widget_tree": "export_widget_tree",
+    "create_widget_blueprint": "create_widget_blueprint",
+    "apply_widget_tree": "apply_widget_tree",
+    "add_widget": "add_widget",
+    "set_widget_property": "set_widget_property",
+    "compile_widget_blueprint": "compile_widget_blueprint",
     "find_blueprints": "find_blueprints",
     "hot_reload": "hot_reload",
     "hot_reload_status": "hot_reload_status",

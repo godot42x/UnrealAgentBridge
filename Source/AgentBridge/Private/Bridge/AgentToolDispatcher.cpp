@@ -3,6 +3,8 @@
 #include "Bridge/AgentPythonRunner.h"
 #include "Bridge/AgentVcsGate.h"
 #include "Bridge/AgentWidgetTreeExport.h"
+#include "Widget/WidgetTreeSchema.h"
+#include "Widget/WidgetTreeWriter.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Asset/AssetCatalog.h"
 #include "Asset/AssetBlueprintFinder.h"
@@ -11,6 +13,10 @@
 #include "Asset/AssetDataTableCodec.h"
 #include "Blueprint/UserWidget.h"
 #include "Blueprint/WidgetBlueprintGeneratedClass.h"
+#include "Blueprint/WidgetTree.h"
+#include "Components/PanelWidget.h"
+#include "Components/Widget.h"
+#include "ScopedTransaction.h"
 #include "Engine/Blueprint.h"
 #include "Engine/BlueprintGeneratedClass.h"
 #include "Engine/DataAsset.h"
@@ -1385,6 +1391,539 @@ namespace AgentTools
 			return true;
 		}
 
+		// ── UMG 写侧 ────────────────────────────────────────────────────
+		//
+		// 这一组工具解决的是"蓝图只放布局、逻辑写 C++/Lua"这条链路上的断点：
+		// 之前只能读（export_widget_tree），建 WBP 与搭布局必须开设计器手点。
+		//
+		// 三条贯穿始终的约定：
+		//  1. 结构型写入默认 dryRun=true —— 它与 import_asset 一样属于"改资产结构"，
+		//     静默实写一次错误的树，比多一次往返贵得多。
+		//  2. 先编译、编译通过才落盘。编译失败时磁盘资产保持原样，不需要回滚机制。
+		//  3. BindWidget 契约在写入后、落盘前校验：名字对不上时运行期是 nullptr 而编辑器不报错。
+
+		void PutWarnings(const TArray<FString>& Warnings, TSharedPtr<FJsonObject>& OutData)
+		{
+			if (!OutData.IsValid() || Warnings.Num() == 0)
+			{
+				return;
+			}
+			TArray<TSharedPtr<FJsonValue>> Array;
+			Array.Reserve(Warnings.Num());
+			for (const FString& Warning : Warnings)
+			{
+				Array.Add(MakeShared<FJsonValueString>(Warning));
+			}
+			OutData->SetArrayField(TEXT("warnings"), Array);
+		}
+
+		// ── create_widget_blueprint ─────────────────────────────────────
+		bool ToolCreateWidgetBlueprint(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			const FString RawPath = GetStringArg(Args, TEXT("assetPath"));
+			if (RawPath.IsEmpty())
+			{
+				OutError = TEXT("缺少 args.assetPath（长包路径，如 /Game/UI/WBP_Inventory）");
+				return false;
+			}
+
+			FString AssetPath = RawPath;
+			AssetPath.ReplaceInline(TEXT(".uasset"), TEXT(""));
+			const FString AssetName = FPackageName::GetLongPackageAssetName(AssetPath);
+			if (AssetName.IsEmpty() || !AssetPath.StartsWith(TEXT("/")))
+			{
+				OutError = FString::Printf(TEXT("assetPath 必须是长包路径（以 / 开头）：%s"), *RawPath);
+				return false;
+			}
+			const FString ObjectPath = AssetPath + TEXT(".") + AssetName;
+
+			const FString ParentClassName = GetStringArg(Args, TEXT("parentClass"));
+			if (ParentClassName.IsEmpty())
+			{
+				OutError = TEXT("缺少 args.parentClass（UUserWidget 派生的 C++ 类或蓝图生成类）");
+				return false;
+			}
+			UClass* ParentClass = ResolveClass(ParentClassName);
+			if (!ParentClass)
+			{
+				OutError = FString::Printf(
+					TEXT("找不到父类「%s」。若是新写的 C++ 类，必须先完成 UHT 编译并重启编辑器")
+					TEXT("（Live Coding 不会把新增 UCLASS 的反射信息带入当前进程）"), *ParentClassName);
+				return false;
+			}
+			if (!ParentClass->IsChildOf(UUserWidget::StaticClass()))
+			{
+				OutError = FString::Printf(TEXT("「%s」不是 UUserWidget 派生类，不能作为 WidgetBlueprint 父类"),
+					*ParentClass->GetName());
+				return false;
+			}
+			if (ParentClass->HasAnyClassFlags(CLASS_Abstract))
+			{
+				OutError = FString::Printf(TEXT("「%s」是抽象类，不能作为蓝图父类"), *ParentClass->GetName());
+				return false;
+			}
+
+			TSubclassOf<UWidget> RootPanelClass;
+			const FString RootPanelName = GetStringArg(Args, TEXT("rootPanel"));
+			if (!RootPanelName.IsEmpty())
+			{
+				FString ClassError;
+				if (!AgentWidgetTreeWriter::ResolveWidgetClass(RootPanelName, RootPanelClass, ClassError))
+				{
+					OutError = ClassError;
+					return false;
+				}
+				if (!RootPanelClass->IsChildOf(UPanelWidget::StaticClass()))
+				{
+					OutError = FString::Printf(TEXT("rootPanel「%s」不是容器控件（需 UPanelWidget 派生，如 CanvasPanel）"),
+						*RootPanelClass->GetName());
+					return false;
+				}
+			}
+
+			const FString OnExisting = GetStringArg(Args, TEXT("onExisting"), TEXT("fail"));
+			const bool bDryRun = GetBoolArg(Args, TEXT("dryRun"), false);
+			const bool bSave = GetBoolArg(Args, TEXT("save"), true);
+			const bool bCompile = GetBoolArg(Args, TEXT("compile"), true);
+			const AgentVcs::ERiskPolicy Policy = AgentVcs::ParsePolicy(GetStringArg(Args, TEXT("vcsPolicy"), TEXT("warn")));
+
+			UPackage* Package = FindPackage(nullptr, *AssetPath);
+			UObject* Existing = Package ? StaticFindObject(UObject::StaticClass(), Package, *AssetName) : nullptr;
+			if (!Existing)
+			{
+				Existing = LoadObject<UObject>(nullptr, *ObjectPath);
+			}
+			if (Existing && OnExisting.Equals(TEXT("fail"), ESearchCase::IgnoreCase))
+			{
+				OutError = FString::Printf(TEXT("资产已存在: %s（要复用并继续改布局，传 onExisting=reuse）"), *ObjectPath);
+				return false;
+			}
+			if (Existing && !Existing->IsA(UWidgetBlueprint::StaticClass()))
+			{
+				OutError = FString::Printf(TEXT("%s 已存在且不是 WidgetBlueprint（实际 %s）"),
+					*ObjectPath, *Existing->GetClass()->GetName());
+				return false;
+			}
+
+			AgentVcs::FStatus VcsStatus;
+			AgentVcs::Query(Package ? Package->GetName() : AssetPath, VcsStatus);
+			Ctx.Vcs = VcsStatusToJson(VcsStatus);
+
+			if (bDryRun)
+			{
+				TSharedPtr<FJsonObject> Report = MakeShared<FJsonObject>();
+				Report->SetStringField(TEXT("objectPath"), ObjectPath);
+				Report->SetStringField(TEXT("parentClass"), ParentClass->GetPathName());
+				Report->SetStringField(TEXT("rootPanel"),
+					RootPanelClass ? RootPanelClass->GetName() : TEXT("(项目默认: CanvasPanel)"));
+				Report->SetBoolField(TEXT("willCreate"), Existing == nullptr);
+				Report->SetBoolField(TEXT("hasVcsRisk"), VcsStatus.HasRisk());
+				OutData->SetObjectField(TEXT("report"), Report);
+				return true;
+			}
+
+			if (!AgentVcs::Enforce(VcsStatus, Policy, Package ? Package->GetName() : AssetPath, OutError, Ctx.Logs))
+			{
+				return false;
+			}
+
+			if (!Package)
+			{
+				Package = CreatePackage(*AssetPath);
+			}
+			if (!Package)
+			{
+				OutError = FString::Printf(TEXT("创建包失败: %s"), *AssetPath);
+				return false;
+			}
+
+			UWidgetBlueprint* Blueprint = Cast<UWidgetBlueprint>(Existing);
+			bool bCreated = false;
+			if (!Blueprint)
+			{
+				Blueprint = Cast<UWidgetBlueprint>(FKismetEditorUtilities::CreateBlueprint(
+					ParentClass, Package, FName(*AssetName), EBlueprintType::BPTYPE_Normal,
+					UWidgetBlueprint::StaticClass(), UWidgetBlueprintGeneratedClass::StaticClass(),
+					FName("AgentBridge")));
+				if (!Blueprint)
+				{
+					OutError = FString::Printf(TEXT("创建 WidgetBlueprint 失败: %s（父类 %s）"),
+						*AssetPath, *ParentClass->GetPathName());
+					return false;
+				}
+				bCreated = true;
+				Ctx.Logs.Add(FString::Printf(TEXT("[widget] 已创建 %s（父类 %s）"), *ObjectPath, *ParentClass->GetName()));
+
+				FAssetRegistryModule& AssetRegistryModule = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
+				AssetRegistryModule.Get().AssetCreated(Blueprint);
+			}
+			else if (Blueprint->ParentClass.Get() != ParentClass)
+			{
+				// 改父类会让既有 BindWidget 契约整体失效，不在本工具职责内
+				OutError = FString::Printf(TEXT("%s 的父类是 %s，与请求的 %s 不同。改父类请用 create_asset 之外的手段"),
+					*ObjectPath,
+					Blueprint->ParentClass ? *Blueprint->ParentClass->GetName() : TEXT("(none)"),
+					*ParentClass->GetName());
+				return false;
+			}
+
+			FString RootName;
+			FString RootError;
+			if (!AgentWidgetTreeWriter::EnsureRootWidget(Blueprint, RootPanelClass, RootName, RootError))
+			{
+				OutError = RootError;
+				return false;
+			}
+
+			TArray<FString> Warnings;
+			TSharedPtr<FJsonObject> Bindings;
+			AgentWidgetTreeWriter::ValidateBindings(Blueprint, Bindings, Warnings, RootError);
+
+			TSharedPtr<FJsonObject> CompileReport;
+			if (bCompile && !AgentWidgetTreeWriter::CompileWidgetBlueprint(Blueprint, CompileReport, OutError))
+			{
+				OutData->SetObjectField(TEXT("compile"), CompileReport);
+				OutData->SetObjectField(TEXT("bindings"), Bindings);
+				PutWarnings(Warnings, OutData);
+				OutData->SetBoolField(TEXT("saved"), false);
+				return false;
+			}
+
+			bool bSaved = false;
+			if (bSave)
+			{
+				Package->MarkPackageDirty();
+				bSaved = SavePackagesNow({ Package }, Ctx.Logs);
+			}
+
+			OutData->SetStringField(TEXT("objectPath"), ObjectPath);
+			OutData->SetStringField(TEXT("parentClass"), ParentClass->GetPathName());
+			OutData->SetStringField(TEXT("rootWidget"), RootName);
+			OutData->SetBoolField(TEXT("created"), bCreated);
+			OutData->SetBoolField(TEXT("compiled"), CompileReport.IsValid());
+			OutData->SetBoolField(TEXT("saved"), bSaved);
+			if (CompileReport.IsValid())
+			{
+				OutData->SetObjectField(TEXT("compile"), CompileReport);
+			}
+			if (Bindings.IsValid())
+			{
+				OutData->SetObjectField(TEXT("bindings"), Bindings);
+			}
+			PutWarnings(Warnings, OutData);
+			return true;
+		}
+
+		// ── apply_widget_tree ───────────────────────────────────────────
+		bool ToolApplyWidgetTree(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			const FString ObjectPath = GetStringArg(Args, TEXT("objectPath"));
+			if (ObjectPath.IsEmpty())
+			{
+				OutError = TEXT("缺少 args.objectPath（WBP 路径 /Game/UI/WBP_Foo.WBP_Foo）");
+				return false;
+			}
+
+			const TSharedPtr<FJsonObject> TreeJson = GetObjectArg(Args, TEXT("tree"));
+			if (!TreeJson.IsValid())
+			{
+				OutError = TEXT("缺少 args.tree（节点对象：{name, class, slot, props, children}）");
+				return false;
+			}
+
+			const bool bReplace = GetStringArg(Args, TEXT("mode"), TEXT("merge")).Equals(TEXT("replace"), ESearchCase::IgnoreCase);
+			const bool bPrune = GetBoolArg(Args, TEXT("prune"), false);
+			const bool bDryRun = GetBoolArg(Args, TEXT("dryRun"), true);
+			const bool bSave = GetBoolArg(Args, TEXT("save"), true);
+			const bool bCompile = GetBoolArg(Args, TEXT("compile"), true);
+			const FString Container = GetStringArg(Args, TEXT("container"));
+			const AgentVcs::ERiskPolicy Policy = AgentVcs::ParsePolicy(GetStringArg(Args, TEXT("vcsPolicy"), TEXT("warn")));
+
+			UWidgetBlueprint* Blueprint = AgentWidgetTreeWriter::LoadWidgetBlueprint(ObjectPath, OutError);
+			if (!Blueprint)
+			{
+				return false;
+			}
+
+			TSharedPtr<AgentWidgetTreeWriter::FNodeSpec> Spec;
+			if (!AgentWidgetTreeWriter::ParseNodeSpec(TreeJson, Spec, OutError))
+			{
+				return false;
+			}
+
+			TArray<FString> Warnings;
+			if (bDryRun)
+			{
+				TSharedPtr<FJsonObject> Diff;
+				if (!AgentWidgetTreeWriter::DiffTree(Blueprint, *Spec, bPrune, Diff, Warnings, OutError, Container))
+				{
+					return false;
+				}
+				OutData->SetBoolField(TEXT("applied"), false);
+				OutData->SetObjectField(TEXT("diff"), Diff);
+				PutWarnings(Warnings, OutData);
+				OutData->SetBoolField(TEXT("saved"), false);
+				Ctx.Logs.Add(TEXT("[widget] dryRun：只做差异比对，未改动资产"));
+				return true;
+			}
+
+			UPackage* Package = Blueprint->GetPackage();
+			AgentVcs::FStatus VcsStatus;
+			AgentVcs::Query(Package->GetName(), VcsStatus);
+			Ctx.Vcs = VcsStatusToJson(VcsStatus);
+			if (!AgentVcs::Enforce(VcsStatus, Policy, Package->GetName(), OutError, Ctx.Logs))
+			{
+				return false;
+			}
+
+			FScopedTransaction Transaction(NSLOCTEXT("AgentBridge", "ApplyWidgetTree", "Agent: apply widget tree"));
+			Blueprint->Modify();
+
+			if (!AgentWidgetTreeWriter::ApplyTree(Blueprint, *Spec, bPrune, bReplace, Warnings, OutError, Container))
+			{
+				PutWarnings(Warnings, OutData);
+				Ctx.Logs.Add(TEXT("[widget] 写入失败，资产内存已改动但未落盘"));
+				return false;
+			}
+
+			TSharedPtr<FJsonObject> Bindings;
+			FString BindingError;
+			const bool bBindingsOk = AgentWidgetTreeWriter::ValidateBindings(Blueprint, Bindings, Warnings, BindingError);
+
+			TSharedPtr<FJsonObject> CompileReport;
+			FString CompileError;
+			const bool bCompiled = bCompile ? AgentWidgetTreeWriter::CompileWidgetBlueprint(Blueprint, CompileReport, CompileError) : true;
+
+			if (CompileReport.IsValid())
+			{
+				OutData->SetObjectField(TEXT("compile"), CompileReport);
+			}
+			if (Bindings.IsValid())
+			{
+				OutData->SetObjectField(TEXT("bindings"), Bindings);
+			}
+			PutWarnings(Warnings, OutData);
+			OutData->SetBoolField(TEXT("applied"), true);
+
+			if (!bBindingsOk || !bCompiled)
+			{
+				OutError = !bBindingsOk ? BindingError : CompileError;
+				OutData->SetBoolField(TEXT("saved"), false);
+				Ctx.Logs.Add(TEXT("[widget] 校验/编译未通过，未落盘（磁盘资产保持原样）"));
+				return false;
+			}
+
+			bool bSaved = false;
+			if (bSave)
+			{
+				Package->MarkPackageDirty();
+				bSaved = SavePackagesNow({ Package }, Ctx.Logs);
+			}
+			OutData->SetBoolField(TEXT("saved"), bSaved);
+			Ctx.Logs.Add(FString::Printf(TEXT("[widget] %s 已写入%s"), *ObjectPath, bSaved ? TEXT("并保存") : TEXT("（未保存）")));
+			return true;
+		}
+
+		// ── add_widget ──────────────────────────────────────────────────
+		bool ToolAddWidget(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			const FString ObjectPath = GetStringArg(Args, TEXT("objectPath"));
+			const FString Parent = GetStringArg(Args, TEXT("parent"));
+			const FString Name = GetStringArg(Args, TEXT("name"));
+			const FString ClassName = GetStringArg(Args, TEXT("class"));
+
+			if (ObjectPath.IsEmpty() || Parent.IsEmpty() || Name.IsEmpty() || ClassName.IsEmpty())
+			{
+				OutError = TEXT("add_widget 需要 objectPath / parent / name / class 四个参数（parent 用 export_widget_tree 查）");
+				return false;
+			}
+
+			// 折成一个只有单个子节点的 apply_widget_tree
+			TSharedPtr<FJsonObject> Node = MakeShared<FJsonObject>();
+			Node->SetStringField(TEXT("name"), Name);
+			Node->SetStringField(TEXT("class"), ClassName);
+			if (const TSharedPtr<FJsonObject> SlotSpec = GetObjectArg(Args, TEXT("slot")))
+			{
+				Node->SetObjectField(TEXT("slot"), SlotSpec);
+			}
+			if (const TSharedPtr<FJsonObject> PropsSpec = GetObjectArg(Args, TEXT("props")))
+			{
+				Node->SetObjectField(TEXT("props"), PropsSpec);
+			}
+
+			TArray<TSharedPtr<FJsonValue>> Children;
+			Children.Add(MakeShared<FJsonValueObject>(Node));
+
+			TSharedPtr<FJsonObject> Container = MakeShared<FJsonObject>();
+			Container->SetStringField(TEXT("name"), Parent);
+			Container->SetArrayField(TEXT("children"), Children);
+
+			// 转发参数：容器固定为 parent，merge 语义，不 prune（只增不删）
+			Args->SetObjectField(TEXT("tree"), Container);
+			Args->SetStringField(TEXT("container"), Parent);
+			Args->SetStringField(TEXT("mode"), TEXT("merge"));
+			Args->SetBoolField(TEXT("prune"), false);
+
+			if (!ToolApplyWidgetTree(Args, Ctx, OutData, OutError))
+			{
+				return false;
+			}
+
+			OutData->SetStringField(TEXT("widgetName"), Name);
+			OutData->SetStringField(TEXT("parent"), Parent);
+			return true;
+		}
+
+		// ── set_widget_property ─────────────────────────────────────────
+		bool ToolSetWidgetProperty(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			const FString ObjectPath = GetStringArg(Args, TEXT("objectPath"));
+			const FString WidgetName = GetStringArg(Args, TEXT("widget"));
+			if (ObjectPath.IsEmpty() || WidgetName.IsEmpty())
+			{
+				OutError = TEXT("set_widget_property 需要 objectPath 与 widget（控件名）");
+				return false;
+			}
+
+			const TSharedPtr<FJsonObject> PropsSpec = GetObjectArg(Args, TEXT("props"));
+			const TSharedPtr<FJsonObject> SlotSpec = GetObjectArg(Args, TEXT("slot"));
+			if (!PropsSpec.IsValid() && !SlotSpec.IsValid())
+			{
+				OutError = TEXT("props 与 slot 至少给一个");
+				return false;
+			}
+
+			const bool bDryRun = GetBoolArg(Args, TEXT("dryRun"), false);
+			const bool bSave = GetBoolArg(Args, TEXT("save"), true);
+			const bool bCompile = GetBoolArg(Args, TEXT("compile"), true);
+			const AgentVcs::ERiskPolicy Policy = AgentVcs::ParsePolicy(GetStringArg(Args, TEXT("vcsPolicy"), TEXT("warn")));
+
+			UWidgetBlueprint* Blueprint = AgentWidgetTreeWriter::LoadWidgetBlueprint(ObjectPath, OutError);
+			if (!Blueprint)
+			{
+				return false;
+			}
+
+			if (bDryRun)
+			{
+				OutData->SetBoolField(TEXT("applied"), false);
+				OutData->SetStringField(TEXT("widget"), WidgetName);
+				OutData->SetNumberField(TEXT("propCount"), PropsSpec.IsValid() ? PropsSpec->Values.Num() : 0);
+				OutData->SetNumberField(TEXT("slotFieldCount"), SlotSpec.IsValid() ? SlotSpec->Values.Num() : 0);
+				return true;
+			}
+
+			UPackage* Package = Blueprint->GetPackage();
+			AgentVcs::FStatus VcsStatus;
+			AgentVcs::Query(Package->GetName(), VcsStatus);
+			Ctx.Vcs = VcsStatusToJson(VcsStatus);
+			if (!AgentVcs::Enforce(VcsStatus, Policy, Package->GetName(), OutError, Ctx.Logs))
+			{
+				return false;
+			}
+
+			FScopedTransaction Transaction(NSLOCTEXT("AgentBridge", "SetWidgetProperty", "Agent: set widget property"));
+			Blueprint->Modify();
+
+			TArray<FString> Warnings;
+			if (!AgentWidgetTreeWriter::ApplyNodeAt(Blueprint, WidgetName, PropsSpec, SlotSpec, Warnings, OutError))
+			{
+				return false;
+			}
+
+			TSharedPtr<FJsonObject> CompileReport;
+			FString CompileError;
+			if (bCompile && !AgentWidgetTreeWriter::CompileWidgetBlueprint(Blueprint, CompileReport, CompileError))
+			{
+				if (CompileReport.IsValid())
+				{
+					OutData->SetObjectField(TEXT("compile"), CompileReport);
+				}
+				OutError = CompileError;
+				OutData->SetBoolField(TEXT("saved"), false);
+				return false;
+			}
+
+			bool bSaved = false;
+			if (bSave)
+			{
+				Package->MarkPackageDirty();
+				bSaved = SavePackagesNow({ Package }, Ctx.Logs);
+			}
+
+			OutData->SetBoolField(TEXT("applied"), true);
+			OutData->SetBoolField(TEXT("saved"), bSaved);
+			OutData->SetStringField(TEXT("widget"), WidgetName);
+			if (CompileReport.IsValid())
+			{
+				OutData->SetObjectField(TEXT("compile"), CompileReport);
+			}
+			PutWarnings(Warnings, OutData);
+			return true;
+		}
+
+		// ── compile_widget_blueprint ────────────────────────────────────
+		bool ToolCompileWidgetBlueprint(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			const FString ObjectPath = GetStringArg(Args, TEXT("objectPath"));
+			if (ObjectPath.IsEmpty())
+			{
+				OutError = TEXT("缺少 args.objectPath");
+				return false;
+			}
+			const bool bSave = GetBoolArg(Args, TEXT("save"), true);
+			const AgentVcs::ERiskPolicy Policy = AgentVcs::ParsePolicy(GetStringArg(Args, TEXT("vcsPolicy"), TEXT("warn")));
+
+			UWidgetBlueprint* Blueprint = AgentWidgetTreeWriter::LoadWidgetBlueprint(ObjectPath, OutError);
+			if (!Blueprint)
+			{
+				return false;
+			}
+
+			TArray<FString> Warnings;
+			TSharedPtr<FJsonObject> Bindings;
+			FString BindingError;
+			const bool bBindingsOk = AgentWidgetTreeWriter::ValidateBindings(Blueprint, Bindings, Warnings, BindingError);
+
+			TSharedPtr<FJsonObject> CompileReport;
+			FString CompileError;
+			const bool bCompiled = AgentWidgetTreeWriter::CompileWidgetBlueprint(Blueprint, CompileReport, CompileError);
+
+			if (Bindings.IsValid())
+			{
+				OutData->SetObjectField(TEXT("bindings"), Bindings);
+			}
+			if (CompileReport.IsValid())
+			{
+				OutData->SetObjectField(TEXT("compile"), CompileReport);
+			}
+			PutWarnings(Warnings, OutData);
+
+			if (!bBindingsOk || !bCompiled)
+			{
+				OutError = !bBindingsOk ? BindingError : CompileError;
+				OutData->SetBoolField(TEXT("saved"), false);
+				return false;
+			}
+
+			bool bSaved = false;
+			if (bSave)
+			{
+				UPackage* Package = Blueprint->GetPackage();
+				AgentVcs::FStatus VcsStatus;
+				AgentVcs::Query(Package->GetName(), VcsStatus);
+				Ctx.Vcs = VcsStatusToJson(VcsStatus);
+				if (!AgentVcs::Enforce(VcsStatus, Policy, Package->GetName(), OutError, Ctx.Logs))
+				{
+					return false;
+				}
+				Package->MarkPackageDirty();
+				bSaved = SavePackagesNow({ Package }, Ctx.Logs);
+			}
+			OutData->SetBoolField(TEXT("saved"), bSaved);
+			return true;
+		}
+
 		// ── find_blueprints ─────────────────────────────────────────────
 		//
 		// 按 C++ 类找派生蓝图（重点 WBP）。
@@ -1709,6 +2248,11 @@ namespace AgentTools
 				{ TEXT("import_asset"), &ToolImportAsset },
 				{ TEXT("create_asset"), &ToolCreateAsset },
 				{ TEXT("export_widget_tree"), &ToolExportWidgetTree },
+				{ TEXT("create_widget_blueprint"), &ToolCreateWidgetBlueprint },
+				{ TEXT("apply_widget_tree"), &ToolApplyWidgetTree },
+				{ TEXT("add_widget"), &ToolAddWidget },
+				{ TEXT("set_widget_property"), &ToolSetWidgetProperty },
+				{ TEXT("compile_widget_blueprint"), &ToolCompileWidgetBlueprint },
 				{ TEXT("find_blueprints"), &ToolFindBlueprints },
 				{ TEXT("hot_reload"), &ToolHotReload },
 				{ TEXT("hot_reload_status"), &ToolHotReloadStatus },
