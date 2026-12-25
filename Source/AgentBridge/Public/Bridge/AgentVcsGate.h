@@ -11,7 +11,7 @@
  *
  * 实现上只用**缓存态**（EStateCacheUsage::Use）：
  *   同步 Execute 会驱动 Slate tick，在渲染回调或 HTTP 线程转发回来的调用栈里重入会崩
- *   （同 GTSourceControlRisk 的结论）。缓存态拿不到时退回文件只读位判断，宁可少报不可崩。
+ *   （项目侧同类 VCS 查询的结论）。缓存态拿不到时退回文件只读位判断，宁可少报不可崩。
  */
 namespace AgentVcs
 {

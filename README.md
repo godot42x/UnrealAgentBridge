@@ -2,6 +2,14 @@
 
 把 UE 编辑器的数据资产能力暴露给外部 agent（Claude Code / Codex / Cursor）。
 
+> **仓库定位**：本插件是独立 Git 仓库（`github.com/godot42x/UnrealAgentBridge`），以 UE 项目插件的形式安装到
+> `<Project>/Plugins/AgentBridge`。插件本体（C++ + sidecar）只通过 UE Editor API 和窄 JSON/MCP 端点
+> 提供服务，不依赖 Flowwright core、`flowwright-unreal` 或任何特定游戏模块。
+> 同时，本仓库在 `flowwright_extension/` 实现 **Flowwright Unreal 扩展**：它依赖通用中间层
+> `flowwright-unreal`，而不是反过来被中间层引用；依赖方向是 AgentBridge → flowwright-unreal
+> → flowwright core。仓库/产品名已改为 **UnrealAgentBridge**（它专属于 UE），插件/模块/路径等
+> 技术标识保持 `AgentBridge`；完整关系与命名决策见 `flowwright-unreal/docs/relationships.md`。
+
 ## harness 怎么知道该怎么调
 
 两条通道，互补：
@@ -41,7 +49,7 @@ MCP 客户端 ──stdio──> agent_bridge.py ──┬─ HTTP → 127.0.0.1
                                                      ↓
                                         AgentTools::InvokeFromString   ← 唯一语义层
                                                      ↓
-                             GTDataTableCodec / GTDataAssetCodec / GTAssetCatalog / GTDataMigration
+                             AssetDataTableCodec / AssetObjectCodec / AssetCatalog / AssetMigration
 ```
 
 MCP 协议只存在于 sidecar。引擎侧不知道 MCP 的存在，只提供一个很窄的工具端点——
@@ -55,20 +63,47 @@ MCP 协议只存在于 sidecar。引擎侧不知道 MCP 的存在，只提供一
 | MCP sidecar | `Plugins/AgentBridge/Tools/agent_bridge.py` | 零依赖（仅标准库），实现 MCP stdio 协议与后端选择 |
 | 离线宿主 | `UAgentBridgeCommandlet` | `-run=AgentBridgeCommandlet -Request=... -Response=...` |
 
-插件只依赖 `GTEditor` 模块来复用既有数据层，**刻意不复制一份编解码实现**：
-两侧语义必须同源，否则"在线/离线"、"单点/批量"四条路径迟早漂移。
+插件自带数据层（`Source/AgentBridge/{Public,Private}/Asset/`），**不依赖 `GTEditor` 或任何游戏模块**；
+这样整套插件可以原样装进任意 UE 项目。在线/离线、单点/批量共用同一个 `AgentTools` 语义层，
+避免多条路径产生行为漂移。
 
 ## 安装
 
-1. 把本插件放进项目的 `Plugins/` 目录，并在 `<YourProject>.uproject` 里启用：
+1. 把本插件放进项目的 `Plugins/` 目录（如 `git clone git@github.com:godot42x/UnrealAgentBridge.git <YourProject>/Plugins/AgentBridge`），
+   并在 `<YourProject>.uproject` 里启用：
    `{"Name": "AgentBridge", "Enabled": true}`。不需要时改成 `"Enabled": false` 即可整体关闭。
 2. 配置 MCP 客户端（`.mcp.json` 放在项目根目录，从该目录启动 CLI）。
+
+## Flowwright extension（`flowwright_extension/`）
+
+本仓库除 UE 插件外，还实现 Flowwright 的 Unreal 扩展：
+
+| 路径 | 作用 |
+|---|---|
+| `flowwright_extension/agent_bridge.extension.json` | Flowwright extension manifest（id `agent_bridge`，provider id `unreal`） |
+| `flowwright_extension/agent_bridge_flowwright/bridge.py` | `AgentBridgeAdapter`：sidecar 校验、HTTP `/agent/invoke`、readonly MCP、dirty guard |
+| `flowwright_extension/agent_bridge_flowwright/host.py` | `AgentBridgeHostDriver`：`Saved/AgentBridge` 实例发现、`-AgentBridgeSlot`、`AGENT_BRIDGE_ENGINE` |
+| `flowwright_extension/agent_bridge_flowwright/provider.py` | `AgentBridgeProvider(UnrealProvider)`，注入 adapter 并指定 reaper driver |
+| `flowwright_extension/agent_bridge_flowwright/actions.py` | 复用 `flowwright_unreal.actions.registry.create_registry` |
+| `flowwright_extension/agent_bridge.provider.json` / `unreal.actions.json` | provider descriptor 与 `ue.*` Action 快照 |
+
+依赖关系：`AgentBridge` 扩展 → `flowwright-unreal`（通用 UE 中间层）→ `flowwright` core。
+`flowwright-unreal` 不引用本仓库，也不包含 AgentBridge 的 adapter、路径或 provider 工厂。
+新 UE 项目在 workspace 的 `extensions.paths` 加入
+`<Project>/Plugins/AgentBridge/flowwright_extension/agent_bridge.extension.json` 即可加载。
+
+扩展单测（需要 Flowwright 与 `flowwright-unreal` 可用）：
+
+```bash
+cd flowwright_extension
+python -m unittest discover -s tests -t . -v
+```
 
 ### 给 harness 接入（Claude Code / Codex / Cursor 等）
 
 #### 三步接入
 
-**第 1 步：确认项目根有 `.mcp.json`。** 本仓库已包含，内容如下（无需修改）：
+**第 1 步：确认项目根有 `.mcp.json`。** 插件仓库本身不带项目配置，内容如下：
 
 ```json
 {
@@ -169,13 +204,18 @@ sidecar 的判断顺序：
 
 | 情况 | 行为 |
 |---|---|
-| 恰好 1 个本工程实例 | 用它 |
-| 0 个实例文件 | 回退到 8731（兼容首次启动的十几秒、或旧版插件） |
-| **≥2 个本工程实例** | **不猜**。直接报冲突，列出各实例的 PID 和端口 |
+| 显式指定 slot（`--slot <slot>` / `AGENT_BRIDGE_SLOT=<slot>`） | 只匹配该 slot 的实例；找不到就明确报 missing slot，不猜 |
+| 未指定 slot、恰好 1 个本工程实例 | 用它 |
+| 未指定 slot、0 个实例文件 | 回退到 8731（兼容首次启动的十几秒、或旧版插件） |
+| 未指定 slot、**≥2 个本工程实例** | **不猜**。直接报冲突，列出各实例的 PID、端口与 slot |
 
-为什么多实例要拒绝而不是挑一个：两个编辑器各持一份资产内存，agent 写进 A、
+旧版实例文件没有 `slot` 字段时按 `slot-0` 处理（与 `UnrealHostDriver` 一致）。
+暖池会为每个 slot 启动一个编辑器（`-AgentBridgeSlot=slot-N`），所以多 slot 并存是正常状态；
+调用方需要显式路由，或让用户关掉多余实例。
+
+为什么多实例仍要拒绝自动挑选：两个编辑器各持一份资产内存，agent 写进 A、
 用户在 B 里也改了同一张表，谁后保存谁覆盖对方——**不报错，改动就这么没了**。
-哪一份才是"对的"只有用户知道，所以必须交回给人。
+哪一份才是"对的"只有调用方/用户知道，所以必须显式指定或交回给人。
 
 ```
 发现 2 个本工程的编辑器实例，拒绝自动选择
@@ -183,16 +223,18 @@ sidecar 的判断顺序：
   两个进程各持一份资产内存，写入后保存会互相静默覆盖（不报错，改动就没了）。
   所以不能猜——请让用户只保留一个：
 
-  · PID 4242   端口 8731  工程 YourProject
-  · PID 5150   端口 8732  工程 YourProject
+  · PID 4242   端口 8731  slot slot-0   工程 YourProject
+  · PID 5150   端口 8732  slot slot-1   工程 YourProject
 
-处理方式（二选一）：
-  · 让用户关掉不要的那个（先保存；本项目可用 close_editor {save:true}，但需用户同意）
+处理方式：
+  · 显式指定 slot 路由到目标实例：启动 sidecar 时加 --slot <slot>，或设 AGENT_BRIDGE_SLOT=<slot>（可用 slot: slot-0, slot-1）
+  · 或让用户关掉不要的那个（先保存；本项目可用 close_editor {save:true}，但需用户同意）
   · 关掉后重新调用本工具
 ```
 
 想自己确认当前连的是哪个实例：调 `status`，返回里有
-`data.endpoint`（实际 URL）、`data.instance`（pid / port / projectPath / 心跳时间）。
+`data.endpoint`（实际 URL）、`data.instance`（pid / port / projectPath / slot / 心跳时间），
+以及 `data.instances` 列出全部存活实例。`--print-config` 会输出当前 `AGENT_BRIDGE_SLOT`（若设置）。
 
 > 启动时序：端口 `LISTENING` 与"路由已绑好"不是同一时刻，中间差十几秒。
 > 判断标准是 `/agent/health` 有没有返回 `{"ok":true,...}`，而不是端口有没有监听。
@@ -730,3 +772,35 @@ UMG 的布局有一半不在代码里：锚点、槽位对齐、内边距、行�
   加行级 API 会引入第二套字段语义，暂时不做。
 - `run_python` 的脚本执行无法中断（Python 侧没有安全的强制终止机制），
   死循环会挂住当前进程。离线后端是独立进程，挂住不影响编辑器。
+
+
+## 全屏操控 overlay、改动日志与池 slot（2026-12-25）
+
+- **全屏 overlay**：调用 `slate_input` / `pie_input` 等键鼠注入工具时自动唤醒（无需 Flow Action）；
+  `overlay_state` 查询可见/指针/按键 tips/屏幕矩形/超时，`overlay_configure` 配置
+  `{enabled, inactivity_seconds}`。overlay 是覆盖整个虚拟桌面的置顶透明窗口：`SetAcceptsInput(false)`
+  （点击穿透）、`ActivationPolicy::Never`（不抢焦点）、多屏/DPI 变化自动对齐；无输入超时、`pie_stop`、
+  关闭或禁用时隐藏。显示 "AGENT CONTROLLING"、指针/准星、点击/鼠标键涟漪、按键 tips 与长按进度。
+  截图默认不含 overlay；`pie_screenshot` / `slate_screenshot` 传 `include_overlay: true` 才把当前
+  overlay 视觉合成进 PNG（主动截图目标会跳过 overlay 顶层窗口，避免把 overlay 当成编辑器窗口）。
+- **改动日志**：`change_journal_begin`（记录当前 dirty 包基线）、`change_journal_report`、
+  `change_journal_end`、`change_journal_discard_test_changes`。报告区分
+  `preExistingDirty`（用户既有）、`testDirty`（测试产生）、`modifiedPreExisting`（基线已脏且会话内
+  再次被 AgentBridge 写入）、`mutatedPackages/mutatedFiles`、`dirtyPackages` 行；报告持久化到
+  `Saved/AgentBridge/ChangeJournal/<scope>.json`，`editor_state.changeJournal` 带摘要。`dryRun` 写入不计入
+  mutation；`discard_test_changes` 只清测试包的 dirty 标记，不碰用户脏改动。
+- **journal 策略与不可归因写入**：扩展 provider 的 target `journal_policy` 支持
+  `strict`（默认）/`warn`/`off`；报告新增 `mutatedTools`、`unattributedMutations`、
+  `hasUnattributedMutations`。`batch` 子调用逐个记录，`dryRun` 不计入，`run_python`/
+  `editor_exec` 或未知写工具若无法提取包/文件参数会进入不可归因集合，由 dirty guard 按策略处理。
+- **资产安全策略**：provider target `asset_policy` 由 `flowwright-unreal` 统一实现
+  （`warm`/`cold`/`read_only`），AgentBridge 扩展只透传/校验；不实现资产回滚。
+- **多实例 slot 与 sidecar 路由**：编辑器启动参数 `-AgentBridgeSlot=<slot>` 会写入 `Saved/AgentBridge/instance-<pid>.json`
+  的 `slot` 字段，供项目暖池按 slot 发现/复用多个编辑器；sidecar 用 `--slot <slot>` 或环境变量
+  `AGENT_BRIDGE_SLOT` 显式路由到目标实例，未指定且多实例时仍报冲突（列出 slot 与路由方法），
+  指定的 slot 不存在时返回明确错误；无 `slot` 字段的旧实例按 `slot-0` 兼容。
+- **工具契约测试**：`flowwright_extension/tests/test_tool_contract.py` 交叉校验 C++ 分发表、sidecar
+  与 `flowwright_unreal.bridge` 的工具清单/读写分类/change journal 接线，并对故意漂移的样例断言会报错；
+  `test_sidecar_slot.py` 覆盖多 slot 路由。运行扩展测试需让 `flowwright_unreal` 可导入（GhostTown 的
+  `.venv` 或设置 `PYTHONPATH` 指向 `flowwright-unreal` 仓库），例如
+  `PYTHONPATH=<flowwright-unreal> python -m unittest discover -s flowwright_extension/tests -t flowwright_extension`。

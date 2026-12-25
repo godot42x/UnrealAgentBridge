@@ -3,6 +3,10 @@
 #include "Bridge/AgentPythonRunner.h"
 #include "Bridge/AgentVcsGate.h"
 #include "Bridge/AgentWidgetTreeExport.h"
+#include "Editor/AgentEditorUi.h"
+#include "Editor/AgentChangeJournal.h"
+#include "Editor/AgentOverlay.h"
+#include "Pie/AgentPieRuntime.h"
 #include "Widget/WidgetTreeSchema.h"
 #include "Widget/WidgetTreeWriter.h"
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -24,10 +28,12 @@
 #include "WidgetBlueprint.h"
 #include "Asset/AssetExportFilter.h"
 #include "Dom/JsonObject.h"
+#include "JsonObjectConverter.h"
 #include "Dom/JsonValue.h"
 #include "Editor.h"
 #include "FileHelpers.h"
 #include "Engine/DataTable.h"
+#include "GenericPlatform/GenericPlatformFile.h"
 #include "HAL/FileManager.h"
 #include "Misc/App.h"
 #include "Misc/EngineVersion.h"
@@ -51,6 +57,15 @@
 #include "UObject/Package.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UObjectIterator.h"
+
+#if PLATFORM_WINDOWS
+// loaded_dlls 要枚举"当前进程加载了哪些模块"：FModuleManager 只给名字不给磁盘路径，
+// 而这条工具要回答的恰恰是"跑的这份 DLL 是不是刚编出来的"，所以必须拿路径 + 时间戳。
+#include "Windows/AllowWindowsPlatformTypes.h"
+#include <psapi.h>
+#include "Windows/HideWindowsPlatformTypes.h"
+#pragma comment(lib, "Psapi.lib")
+#endif
 
 DEFINE_LOG_CATEGORY_STATIC(LogAgentTools, Log, All);
 
@@ -101,6 +116,17 @@ namespace AgentTools
 			return Default;
 		}
 
+		/** 数字参数统一走 double 再收窄：JSON 里 200 与 200.0 都合法，ReadInt 会漏掉后者 */
+		int32 GetIntArg(const TSharedPtr<FJsonObject>& Args, const TCHAR* Field, int32 Default)
+		{
+			double Value = 0.0;
+			if (Args.IsValid() && Args->TryGetNumberField(FString(Field), Value))
+			{
+				return static_cast<int32>(Value);
+			}
+			return Default;
+		}
+
 		TSharedPtr<FJsonObject> GetObjectArg(const TSharedPtr<FJsonObject>& Args, const TCHAR* Field)
 		{
 			if (!Args.IsValid())
@@ -124,7 +150,10 @@ namespace AgentTools
 			}
 			if (UEditorAssetSubsystem* AssetSubsystem = GetAssetSubsystem())
 			{
-				return AssetSubsystem->LoadAsset(ObjectPath);
+				if (UObject* Asset = AssetSubsystem->LoadAsset(ObjectPath))
+				{
+					return Asset;
+				}
 			}
 			return LoadObject<UObject>(nullptr, *ObjectPath);
 		}
@@ -471,6 +500,7 @@ namespace AgentTools
 			// 关掉编辑器会中断这两件事，调用方应把它们当作"不能关"的理由
 			OutData->SetBoolField(TEXT("safeToClose"), !bPie && !bCompiling);
 			OutData->SetBoolField(TEXT("closeRequiresSave"), DirtyNames.Num() > 0);
+			AgentChangeJournal::AppendEditorStateSummary(OutData);
 			return true;
 		}
 
@@ -629,6 +659,131 @@ namespace AgentTools
 			return true;
 		}
 
+		// 把一段 JSON 文本解析成 FJsonValue。包一层数组是为了同时支持标量 / 对象 / 数组三种形态：
+		// 直接反序列化到 FJsonValue 只认对象，标量（数字、字符串、bool）会被拒
+		TSharedPtr<FJsonValue> ParseJsonText(const FString& Text)
+		{
+			TArray<TSharedPtr<FJsonValue>> Wrapper;
+			const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(FString::Printf(TEXT("[%s]"), *Text));
+			if (!FJsonSerializer::Deserialize(Reader, Wrapper) || Wrapper.Num() != 1)
+			{
+				return nullptr;
+			}
+			return Wrapper[0];
+		}
+
+		/**
+		 * 按 mode 算出"改完之后这一字段应该是什么"，不改动资产本身。
+		 * 全部在 JSON 层完成：这样 TArray / TMap 不需要各写一套 FProperty 底层操作，
+		 * 且"没被提到的字段"天然不受影响。
+		 */
+		TSharedPtr<FJsonValue> ApplyPropertyMode(const FString& Mode, const TSharedPtr<FJsonValue>& Current,
+		                                        const FString& ValueText, const FString& MapKey, int32 Index,
+		                                        FString& OutError)
+		{
+			if (Mode == TEXT("set"))
+			{
+				const TSharedPtr<FJsonValue> Parsed = ParseJsonText(ValueText);
+				if (!Parsed.IsValid())
+				{
+					OutError = FString::Printf(TEXT("value 不是合法 JSON: %s"), *ValueText);
+				}
+				return Parsed;
+			}
+
+			if (Mode == TEXT("append"))
+			{
+				const TSharedPtr<FJsonValue> Parsed = ParseJsonText(ValueText);
+				if (!Parsed.IsValid())
+				{
+					OutError = FString::Printf(TEXT("value 不是合法 JSON: %s"), *ValueText);
+					return nullptr;
+				}
+
+				TArray<TSharedPtr<FJsonValue>> Values;
+				if (Current.IsValid())
+				{
+					if (Current->Type != EJson::Array)
+					{
+						OutError = TEXT("append 只适用于数组属性，当前值不是数组");
+						return nullptr;
+					}
+					Values = Current->AsArray();
+				}
+				Values.Add(Parsed);
+				return MakeShared<FJsonValueArray>(Values);
+			}
+
+			if (Mode == TEXT("remove"))
+			{
+				if (!Current.IsValid() || Current->Type != EJson::Array)
+				{
+					OutError = TEXT("remove 只适用于数组属性，当前值不是数组");
+					return nullptr;
+				}
+
+				TArray<TSharedPtr<FJsonValue>> Values = Current->AsArray();
+				// 不传 index 时默认删最后一个：省掉一次 export 才能知道长度的往返
+				const int32 Target = Index == INDEX_NONE ? Values.Num() - 1 : Index;
+				if (!Values.IsValidIndex(Target))
+				{
+					OutError = FString::Printf(TEXT("remove 的 index=%d 越界（当前 %d 个元素）"), Target, Values.Num());
+					return nullptr;
+				}
+				Values.RemoveAt(Target);
+				return MakeShared<FJsonValueArray>(Values);
+			}
+
+			if (Mode == TEXT("mapSet") || Mode == TEXT("mapRemove"))
+			{
+				if (MapKey.IsEmpty())
+				{
+					OutError = TEXT("mapSet / mapRemove 需要 args.mapKey");
+					return nullptr;
+				}
+
+				TSharedPtr<FJsonObject> MapObject;
+				if (Current.IsValid())
+				{
+					if (Current->Type != EJson::Object)
+					{
+						OutError = TEXT("mapSet / mapRemove 只适用于 TMap 属性，当前值不是对象");
+						return nullptr;
+					}
+					// 复制一份：直接改 Current 会污染 Before 快照，"有没有变化"就判不出来了
+					MapObject = MakeShared<FJsonObject>(Current->AsObject().ToSharedRef()->Values);
+				}
+				else
+				{
+					MapObject = MakeShared<FJsonObject>();
+				}
+
+				if (Mode == TEXT("mapRemove"))
+				{
+					if (!MapObject->HasField(MapKey))
+					{
+						OutError = FString::Printf(TEXT("mapKey=%s 不存在"), *MapKey);
+						return nullptr;
+					}
+					MapObject->RemoveField(MapKey);
+				}
+				else
+				{
+					const TSharedPtr<FJsonValue> Parsed = ParseJsonText(ValueText);
+					if (!Parsed.IsValid())
+					{
+						OutError = FString::Printf(TEXT("value 不是合法 JSON: %s"), *ValueText);
+						return nullptr;
+					}
+					MapObject->SetField(MapKey, Parsed);
+				}
+				return MakeShared<FJsonValueObject>(MapObject);
+			}
+
+			OutError = FString::Printf(TEXT("未知 mode: %s（支持 set / append / remove / mapSet / mapRemove）"), *Mode);
+			return nullptr;
+		}
+
 		// ── export_asset ────────────────────────────────────────────────
 		bool ToolExportAsset(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
 		{
@@ -728,17 +883,78 @@ namespace AgentTools
 
 				if (!DataTable)
 				{
-					// DataAsset 无法做行级差异，只报告可解析性
-					FString ProbeError;
-					TSharedPtr<FJsonObject> Probe;
-					const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Json);
-					const bool bParsed = FJsonSerializer::Deserialize(Reader, Probe) && Probe.IsValid();
+					// DataAsset 没有"行"的概念，但可以做字段级差异：
+					// 导入只会写 JSON 里出现过的字段（反射按 JSON 的键逐个赋值），
+					// 所以"新增 / 变更"两类就足以说明这次写入会改动什么
+					TSharedPtr<FJsonObject> Incoming;
+					const bool bParsed = FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), Incoming)
+						&& Incoming.IsValid();
 					Report->SetStringField(TEXT("kind"), TEXT("DataAsset"));
 					Report->SetBoolField(TEXT("jsonValid"), bParsed);
 					if (!bParsed)
 					{
 						Report->SetStringField(TEXT("problem"), TEXT("JSON 解析失败"));
+						OutData->SetObjectField(TEXT("report"), Report);
+						return true;
 					}
+
+					FAssetExportOptions CurrentOptions;
+					CurrentOptions.bOnlyAllowExportToBackendMeta = false;
+					CurrentOptions.bIncludeObjectMetadata = true;
+					FString CurrentJson;
+					TSharedPtr<FJsonObject> CurrentRoot;
+					if (FAssetObjectCodec::ExportObjectToJsonString(Asset, CurrentJson, true, CurrentOptions)
+						&& FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(CurrentJson), CurrentRoot)
+						&& CurrentRoot.IsValid())
+					{
+						const TSharedPtr<FJsonObject>* CurrentPropsPtr = nullptr;
+						const TSharedPtr<FJsonObject>* IncomingPropsPtr = nullptr;
+						CurrentRoot->TryGetObjectField(TEXT("Properties"), CurrentPropsPtr);
+						Incoming->TryGetObjectField(TEXT("Properties"), IncomingPropsPtr);
+
+						const TSharedPtr<FJsonObject> CurrentProps = CurrentPropsPtr ? *CurrentPropsPtr : nullptr;
+						const TSharedPtr<FJsonObject> IncomingProps = IncomingPropsPtr ? *IncomingPropsPtr : nullptr;
+
+						TArray<TSharedPtr<FJsonValue>> AddedProps;
+						TArray<TSharedPtr<FJsonValue>> ChangedProps;
+						if (CurrentProps.IsValid() && IncomingProps.IsValid())
+						{
+							for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : IncomingProps->Values)
+							{
+								const TSharedPtr<FJsonValue>* Existing = CurrentProps->Values.Find(Pair.Key);
+								if (Existing == nullptr)
+								{
+									AddedProps.Add(MakeShared<FJsonValueString>(Pair.Key));
+									continue;
+								}
+
+								// 用序列化后的文本比对，简单可靠；字段数量通常是个位数，不值当写深比较。
+								// FJsonValue 没有直接的序列化入口，包一层对象再序列化
+								auto ToCompactString = [](const TSharedPtr<FJsonValue>& Value) -> FString
+								{
+									if (!Value.IsValid())
+									{
+										return FString();
+									}
+									TSharedPtr<FJsonObject> Wrapper = MakeShared<FJsonObject>();
+									Wrapper->SetField(TEXT("v"), Value);
+									FString Out;
+									FJsonSerializer::Serialize(Wrapper.ToSharedRef(), TJsonWriterFactory<>::Create(&Out));
+									return Out;
+								};
+
+								if (ToCompactString(Pair.Value) != ToCompactString(*Existing))
+								{
+									ChangedProps.Add(MakeShared<FJsonValueString>(Pair.Key));
+								}
+							}
+						}
+
+						Report->SetNumberField(TEXT("changedPropertyCount"), ChangedProps.Num());
+						Report->SetArrayField(TEXT("addedProperties"), AddedProps);
+						Report->SetArrayField(TEXT("changedProperties"), ChangedProps);
+					}
+
 					OutData->SetObjectField(TEXT("report"), Report);
 					return true;
 				}
@@ -835,15 +1051,36 @@ namespace AgentTools
 			// ── 实际写入 ──
 			if (!DataTable)
 			{
+				FAssetExportOptions CompareOptions;
+				CompareOptions.bOnlyAllowExportToBackendMeta = false;
+				CompareOptions.bIncludeObjectMetadata = true;
+				FString BeforeJson;
+				FAssetObjectCodec::ExportObjectToJsonString(Asset, BeforeJson, true, CompareOptions);
+
 				if (!FAssetObjectCodec::ImportObjectFromJsonString(Asset, Json))
 				{
 					OutError = FString::Printf(TEXT("DataAsset 导入失败: %s"), *ObjectPath);
 					return false;
 				}
+
+				// 反射写入可能"报告成功但什么都没变"（字段名对不上、类型不兼容）。
+				// 不做这一步的话每次都会 MarkPackageDirty + 保存，版本库里就多出一堆空提交
+				FString AfterJson;
+				const bool bHasAfter = FAssetObjectCodec::ExportObjectToJsonString(Asset, AfterJson, true, CompareOptions);
+				const bool bChanged = !bHasAfter || AfterJson != BeforeJson;
+
+				OutData->SetBoolField(TEXT("changed"), bChanged);
+				if (!bChanged)
+				{
+					Ctx.Logs.Add(FString::Printf(TEXT("[import] 内容未变化，跳过保存（不 checkout）: %s"), *ObjectPath));
+					OutData->SetBoolField(TEXT("saved"), false);
+					return true;
+				}
+
 				Asset->MarkPackageDirty();
 				const bool bSaved = SavePackagesNow({ Asset->GetPackage() }, Ctx.Logs);
-				OutData->SetBoolField(TEXT("changed"), true);
 				OutData->SetBoolField(TEXT("saved"), bSaved);
+				Ctx.Logs.Add(FString::Printf(TEXT("[import] DataAsset 已写入: %s"), *ObjectPath));
 				return true;
 			}
 
@@ -907,6 +1144,161 @@ namespace AgentTools
 			OutData->SetBoolField(TEXT("saved"), bSaved);
 			OutData->SetNumberField(TEXT("rowCount"), RowCount);
 			Ctx.Logs.Add(FString::Printf(TEXT("[import] 完成: %s（%d 行）"), *ObjectPath, RowCount));
+			return true;
+		}
+
+		// ── set_object_property ─────────────────────────────────────────
+		/**
+		 * 改 DataAsset / 任意 UObject 的**单个**属性，其它字段一律不碰。
+		 *
+		 * 存在的理由：import_asset 是全量覆盖，改一个键也要把整个 Properties 重新拼一遍，
+		 * 抄漏一个字段就会把它清成默认值（TMap 型 DA 尤其致命——漏一个条目等于删一个表）。
+		 * DA 的日常操作基本都是增量：加一条绑定、删一条、改一个 asset 引用。
+		 *
+		 * 实现刻意分两步：先用导出器把当前值取成 JSON，在 JSON 层做 set/append/remove/mapSet，
+		 * 再只把这一个字段交给反射写回。这样不必为 TMap/TArray 各写一套底层操作，
+		 * 也能保证"没提到的字段一个都没被碰过"。
+		 *
+		 * 不支持：Instanced 子对象（如 Experience 的 Actions 数组元素）。那需要在目标资产里
+		 * NewObject 并正确设置 Outer/Instancing，反射版 JsonObjectToUStruct 做不到。这类改法
+		 * 请用 run_python 或在编辑器里操作，本工具会明确报错而不是静默写坏。
+		 */
+		bool ToolSetObjectProperty(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			const FString ObjectPath = GetStringArg(Args, TEXT("objectPath"));
+			const FString PropertyName = GetStringArg(Args, TEXT("property"));
+			const FString Mode = GetStringArg(Args, TEXT("mode"), TEXT("set"));
+			const FString ValueText = GetStringArg(Args, TEXT("value"));
+			const FString MapKey = GetStringArg(Args, TEXT("mapKey"));
+			const bool bDryRun = GetBoolArg(Args, TEXT("dryRun"), false);
+			const AgentVcs::ERiskPolicy Policy = AgentVcs::ParsePolicy(GetStringArg(Args, TEXT("vcsPolicy"), TEXT("warn")));
+
+			if (ObjectPath.IsEmpty() || PropertyName.IsEmpty())
+			{
+				OutError = TEXT("缺少 args.objectPath 或 args.property");
+				return false;
+			}
+
+			int32 Index = INDEX_NONE;
+			if (Args.IsValid())
+			{
+				Args->TryGetNumberField(FString(TEXT("index")), Index);
+			}
+
+			UObject* Asset = LoadAssetObject(ObjectPath);
+			if (!Asset)
+			{
+				OutError = FString::Printf(TEXT("资产加载失败: %s"), *ObjectPath);
+				return false;
+			}
+
+			// 属性名先校验：拼错时反射写入会静默成功（什么都没写），必须在这里拦住
+			const FName PropertyFName(*PropertyName);
+			if (Asset->GetClass()->FindPropertyByName(PropertyFName) == nullptr)
+			{
+				OutError = FString::Printf(TEXT("%s 上没有名为 %s 的属性"),
+					*Asset->GetClass()->GetName(), *PropertyName);
+				return false;
+			}
+
+			const FString PackageName = Asset->GetOutermost()->GetName();
+
+			// 1) 取当前值：复用导出器，格式与 export_asset 完全一致
+			FAssetExportOptions FullOptions;
+			FullOptions.bOnlyAllowExportToBackendMeta = false;
+			FullOptions.bIncludeObjectMetadata = true;
+
+			FString BeforeJson;
+			if (!FAssetObjectCodec::ExportObjectToJsonString(Asset, BeforeJson, true, FullOptions))
+			{
+				OutError = FString::Printf(TEXT("导出当前值失败，无法做增量修改: %s"), *ObjectPath);
+				return false;
+			}
+
+			TSharedPtr<FJsonObject> BeforeRoot;
+			if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(BeforeJson), BeforeRoot) || !BeforeRoot.IsValid())
+			{
+				OutError = TEXT("导出结果解析失败");
+				return false;
+			}
+
+			const TSharedPtr<FJsonValue>* PropertiesValue = BeforeRoot->Values.Find(TEXT("Properties"));
+			const TSharedPtr<FJsonObject> Properties = PropertiesValue ? (*PropertiesValue)->AsObject() : nullptr;
+			if (!Properties.IsValid())
+			{
+				OutError = TEXT("导出结果里没有 Properties 段");
+				return false;
+			}
+
+			const TSharedPtr<FJsonValue> CurrentValue = Properties->TryGetField(PropertyName);
+			const TSharedPtr<FJsonValue> NewValue = ApplyPropertyMode(Mode, CurrentValue, ValueText, MapKey, Index, OutError);
+			if (!NewValue.IsValid())
+			{
+				// ApplyPropertyMode 已经把原因写进 OutError
+				return false;
+			}
+
+			// 2) dryRun：不写内存，只回一份计划值
+			if (bDryRun)
+			{
+				TSharedPtr<FJsonObject> Report = MakeShared<FJsonObject>();
+				Report->SetStringField(TEXT("property"), PropertyName);
+				Report->SetStringField(TEXT("mode"), Mode);
+				Report->SetBoolField(TEXT("dryRun"), true);
+				if (CurrentValue.IsValid())
+				{
+					Report->SetField(TEXT("before"), CurrentValue);
+				}
+				Report->SetField(TEXT("after"), NewValue);
+				OutData->SetObjectField(TEXT("report"), Report);
+				Ctx.Logs.Add(FString::Printf(TEXT("[dryRun] %s.%s（%s）未写入"), *ObjectPath, *PropertyName, *Mode));
+				return true;
+			}
+
+			// 3) 版本控制门禁：与 import_asset 同一套
+			AgentVcs::FStatus VcsStatus;
+			AgentVcs::Query(PackageName, VcsStatus);
+			Ctx.Vcs = VcsStatusToJson(VcsStatus);
+			if (!AgentVcs::Enforce(VcsStatus, Policy, PackageName, OutError, Ctx.Logs))
+			{
+				return false;
+			}
+
+			// 4) 只把这一个字段交给反射写回。JsonObjectToUStruct 会按 JSON 里的键逐个赋值，
+			//    没出现的属性保持原样
+			TSharedPtr<FJsonObject> Patch = MakeShared<FJsonObject>();
+			Patch->SetField(PropertyName, NewValue);
+			if (!FJsonObjectConverter::JsonObjectToUStruct(Patch.ToSharedRef(), Asset->GetClass(), Asset, 0, 0))
+			{
+				OutError = FString::Printf(TEXT("写入属性 %s 失败（类型不匹配？value 需要能被该属性的类型解析）"), *PropertyName);
+				return false;
+			}
+
+			// 5) 写后比对：类型不匹配时反射可能"成功但没有效果"，靠全量导出来确认到底变没变
+			FString AfterJson;
+			const bool bHasAfter = FAssetObjectCodec::ExportObjectToJsonString(Asset, AfterJson, true, FullOptions);
+			const bool bChanged = !bHasAfter || AfterJson != BeforeJson;
+
+			bool bSaved = false;
+			if (bChanged)
+			{
+				Asset->MarkPackageDirty();
+				bSaved = SavePackagesNow({ Asset->GetPackage() }, Ctx.Logs);
+				Ctx.Logs.Add(FString::Printf(TEXT("[set] %s.%s 已修改（%s）"), *ObjectPath, *PropertyName, *Mode));
+			}
+			else
+			{
+				Ctx.Logs.Add(FString::Printf(TEXT("[set] %s.%s 写入后内容未变化，跳过保存"), *ObjectPath, *PropertyName));
+			}
+
+			OutData->SetStringField(TEXT("objectPath"), ObjectPath);
+			OutData->SetStringField(TEXT("property"), PropertyName);
+			OutData->SetBoolField(TEXT("changed"), bChanged);
+			OutData->SetBoolField(TEXT("saved"), bSaved);
+			if (bChanged)
+			{
+				OutData->SetField(TEXT("after"), NewValue);
+			}
 			return true;
 		}
 
@@ -1288,6 +1680,13 @@ namespace AgentTools
 				FContext SubContext;
 
 				const bool bSubOk = DispatchTool(SubTool, SubArgs, SubContext, SubData, SubError);
+				if (bSubOk)
+				{
+					// ToolBatch calls DispatchTool directly, so record each successful
+					// sub-call here. The top-level Invoke only sees the batch wrapper and
+					// may return false when a later sub-call fails after earlier writes.
+					AgentChangeJournal::RecordMutationForTool(SubTool, SubArgs);
+				}
 
 				TSharedPtr<FJsonObject> Entry = MakeShared<FJsonObject>();
 				Entry->SetStringField(TEXT("tool"), SubTool);
@@ -2236,16 +2635,517 @@ namespace AgentTools
 			return true;
 		}
 
+		// ---- 编辑器 UI（进程内，不经过 Windows 输入层）----
+		//
+		// 为什么单开一组：OS 级注入（SendInput/PostMessage）在装了安全软件的机器上会被拦，
+		// 表现是"光标能动但点不动/打不进字"；而 Slate 的路由函数在进程内直接把事件交给控件，
+		// 既不受注入拦截，也不需要 DPI 换算。做"自动截图/自动摆界面"这类活必须走这条。
+		bool ToolEditorExec(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			const FString Command = GetStringArg(Args, TEXT("cmd"));
+			FString Output;
+			if (!AgentEditorUi::ExecConsole(Command, Output, OutError))
+			{
+				// 命令没被认领时仍然把捕获到的输出带回去，方便定位
+				if (!Output.IsEmpty())
+				{
+					OutData->SetStringField(TEXT("output"), Output);
+				}
+				return false;
+			}
+			OutData->SetStringField(TEXT("cmd"), Command);
+			OutData->SetStringField(TEXT("output"), Output);
+			return true;
+		}
+
+		bool ToolOpenTab(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			const FString Tab = GetStringArg(Args, TEXT("tab"));
+			if (!AgentEditorUi::OpenTab(Tab, OutError))
+			{
+				return false;
+			}
+			OutData->SetStringField(TEXT("tab"), Tab);
+			return true;
+		}
+
+		bool ToolSlateInput(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			const FString Action = GetStringArg(Args, TEXT("action"));
+			const FString Button = GetStringArg(Args, TEXT("button"), TEXT("left"));
+			double X = 0.0;
+			double Y = 0.0;
+			if (Args.IsValid())
+			{
+				Args->TryGetNumberField(TEXT("x"), X);
+				Args->TryGetNumberField(TEXT("y"), Y);
+			}
+			const FVector2D Pos(X, Y);
+
+			bool bOk = false;
+			if (Action == TEXT("click"))
+			{
+				bOk = AgentEditorUi::MouseClick(Pos, Button, true, OutError)
+					&& AgentEditorUi::MouseClick(Pos, Button, false, OutError);
+			}
+			else if (Action == TEXT("down"))
+			{
+				bOk = AgentEditorUi::MouseClick(Pos, Button, true, OutError);
+			}
+			else if (Action == TEXT("up"))
+			{
+				bOk = AgentEditorUi::MouseClick(Pos, Button, false, OutError);
+			}
+			else if (Action == TEXT("wheel"))
+			{
+				const double Delta = GetBoolArg(Args, TEXT("up"), true) ? 1.0 : -1.0;
+				bOk = AgentEditorUi::MouseWheel(Pos, static_cast<float>(Delta * 120.0), OutError);
+			}
+			else if (Action == TEXT("key"))
+			{
+				bOk = AgentEditorUi::PressKey(GetStringArg(Args, TEXT("key")), OutError);
+			}
+			else if (Action == TEXT("text"))
+			{
+				bOk = AgentEditorUi::TypeText(GetStringArg(Args, TEXT("text")), OutError);
+			}
+			else if (Action == TEXT("focus"))
+			{
+				bOk = AgentEditorUi::FocusAt(Pos, OutError);
+			}
+			else if (Action == TEXT("cursor"))
+			{
+				const FVector2D Cursor = AgentEditorUi::GetSlateCursorPos();
+				OutData->SetNumberField(TEXT("x"), Cursor.X);
+				OutData->SetNumberField(TEXT("y"), Cursor.Y);
+				bOk = true;
+			}
+			else
+			{
+				OutError = FString::Printf(TEXT("未知 action：%s（click/down/up/wheel/key/text/focus/cursor）"), *Action);
+				return false;
+			}
+
+			if (!bOk)
+			{
+				return false;
+			}
+			OutData->SetStringField(TEXT("action"), Action);
+			return true;
+		}
+
+		// ── slate_screenshot ───────────────────────────────────────────
+		// 不依赖桌面可见：锁屏 / 屏幕休眠 / 远程断开时，OS 级整屏抓取只有黑帧，
+		// 这里让 Slate 把窗口重绘到离屏 RT 再读像素。
+		bool ToolSlateScreenshot(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			const FString Path = GetStringArg(Args, TEXT("path"));
+			const FString Title = GetStringArg(Args, TEXT("title"));
+			const FString Needle = GetStringArg(Args, TEXT("needle"));
+
+			// fit：先把窗口铺到主屏工作区，避免"内容超出窗口，只能靠滚动拼图"
+			if (GetBoolArg(Args, TEXT("fit"), false)
+				&& !AgentEditorUi::FitWindowToWorkArea(Title, true, OutError))
+			{
+				return false;
+			}
+			else if (GetBoolArg(Args, TEXT("activate"), false)
+				&& !AgentEditorUi::BringWindowToFront(Title, OutError))
+			{
+				return false;
+			}
+
+			// 可选裁剪：以窗口客户区左上角为原点
+			FIntRect Crop;
+			if (Args.IsValid())
+			{
+				double X = 0.0, Y = 0.0, W = 0.0, H = 0.0;
+				const bool bHasX = Args->TryGetNumberField(TEXT("x"), X);
+				const bool bHasY = Args->TryGetNumberField(TEXT("y"), Y);
+				const bool bHasW = Args->TryGetNumberField(TEXT("w"), W);
+				const bool bHasH = Args->TryGetNumberField(TEXT("h"), H);
+				if (bHasW && bHasH && W > 0.0 && H > 0.0)
+				{
+					Crop = FIntRect(
+						static_cast<int32>(bHasX ? X : 0.0),
+						static_cast<int32>(bHasY ? Y : 0.0),
+						static_cast<int32>((bHasX ? X : 0.0) + W),
+						static_cast<int32>((bHasY ? Y : 0.0) + H));
+				}
+			}
+
+			// needle：按文字找控件并裁到它的矩形 —— 比手写裁剪坐标可靠，坐标由 Slate 给
+			if (!Needle.IsEmpty())
+			{
+				FString WidgetType;
+				FString WidgetText;
+				if (!AgentEditorUi::FindWidgetRect(Title, Needle, Crop, WidgetType, WidgetText, OutError))
+				{
+					return false;
+				}
+				// pad：命中往往只是一行文字，带点上下文更像截图
+				const int32 Pad = FMath::Max(0, GetIntArg(Args, TEXT("pad"), 0));
+				if (Pad > 0)
+				{
+					Crop = FIntRect(Crop.Min.X - Pad, Crop.Min.Y - Pad, Crop.Max.X + Pad, Crop.Max.Y + Pad);
+				}
+				OutData->SetStringField(TEXT("matchedType"), WidgetType);
+				OutData->SetStringField(TEXT("matchedText"), WidgetText);
+				OutData->SetNumberField(TEXT("cropX"), Crop.Min.X);
+				OutData->SetNumberField(TEXT("cropY"), Crop.Min.Y);
+				OutData->SetNumberField(TEXT("cropW"), Crop.Width());
+				OutData->SetNumberField(TEXT("cropH"), Crop.Height());
+			}
+
+			const bool bIncludeOverlay = GetBoolArg(Args, TEXT("include_overlay"), false);
+			FString SavedPath;
+			FIntPoint Size(0, 0);
+			if (!AgentEditorUi::TakeScreenshot(Path, Title, Crop, SavedPath, Size, OutError, bIncludeOverlay))
+			{
+				return false;
+			}
+
+			OutData->SetStringField(TEXT("path"), SavedPath);
+			OutData->SetNumberField(TEXT("width"), Size.X);
+			OutData->SetNumberField(TEXT("height"), Size.Y);
+			return true;
+		}
+
+		// ── slate_dump ─────────────────────────────────────────────────
+		// 给"点之前先看一眼"用：控件在哪、多大、叫什么。没有它，坐标只能靠估。
+		bool ToolSlateDump(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			const FString Title = GetStringArg(Args, TEXT("title"));
+			const FString Filter = GetStringArg(Args, TEXT("filter"));
+			const int32 MaxDepth = GetIntArg(Args, TEXT("depth"), 32);
+			const int32 MaxNodes = GetIntArg(Args, TEXT("maxNodes"), 1500);
+
+			TArray<AgentEditorUi::FWidgetNodeInfo> Nodes;
+			bool bTruncated = false;
+
+			// hit：只回答"这一点会点到谁"，比整棵树有用得多
+			double HitX = 0.0, HitY = 0.0;
+			const bool bHasHit = Args.IsValid() && Args->TryGetNumberField(TEXT("x"), HitX)
+				&& Args->TryGetNumberField(TEXT("y"), HitY);
+			if (bHasHit)
+			{
+				if (!AgentEditorUi::HitTestWidgets(Title, FVector2D(HitX, HitY), Nodes, OutError))
+				{
+					return false;
+				}
+			}
+			else if (!AgentEditorUi::DumpWidgets(Title, MaxDepth, MaxNodes, Filter, Nodes, bTruncated, OutError))
+			{
+				return false;
+			}
+
+			TArray<TSharedPtr<FJsonValue>> Items;
+			Items.Reserve(Nodes.Num());
+			for (const AgentEditorUi::FWidgetNodeInfo& Node : Nodes)
+			{
+				TSharedPtr<FJsonObject> Item = MakeShared<FJsonObject>();
+				Item->SetStringField(TEXT("path"), Node.Path);
+				Item->SetStringField(TEXT("type"), Node.Type);
+				if (!Node.Text.IsEmpty())
+				{
+					Item->SetStringField(TEXT("text"), Node.Text);
+				}
+				Item->SetBoolField(TEXT("visible"), Node.bVisible);
+				Item->SetNumberField(TEXT("depth"), Node.Depth);
+				Item->SetNumberField(TEXT("x"), Node.AbsPos.X);
+				Item->SetNumberField(TEXT("y"), Node.AbsPos.Y);
+				Item->SetNumberField(TEXT("w"), Node.Size.X);
+				Item->SetNumberField(TEXT("h"), Node.Size.Y);
+				Items.Add(MakeShared<FJsonValueObject>(Item));
+			}
+
+			OutData->SetArrayField(TEXT("widgets"), Items);
+			OutData->SetNumberField(TEXT("count"), Items.Num());
+			OutData->SetBoolField(TEXT("truncated"), bTruncated);
+			OutData->SetBoolField(TEXT("hitTest"), bHasHit);
+			return true;
+		}
+
+		// ── change journal / dirty classification ──────────────────────
+		bool ToolChangeJournalBegin(const TSharedPtr<FJsonObject>& Args, FContext& Ctx,
+			TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			const FString Scope = GetStringArg(Args, TEXT("scope"));
+			const FString Label = GetStringArg(Args, TEXT("label"));
+			return AgentChangeJournal::Begin(Scope, Label, OutData, OutError);
+		}
+
+		bool ToolChangeJournalReport(const TSharedPtr<FJsonObject>& Args, FContext& Ctx,
+			TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			return AgentChangeJournal::Report(GetStringArg(Args, TEXT("scope")), OutData, OutError);
+		}
+
+		bool ToolChangeJournalEnd(const TSharedPtr<FJsonObject>& Args, FContext& Ctx,
+			TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			return AgentChangeJournal::End(GetStringArg(Args, TEXT("scope")), OutData, OutError);
+		}
+
+		bool ToolChangeJournalDiscard(const TSharedPtr<FJsonObject>& Args, FContext& Ctx,
+			TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			return AgentChangeJournal::DiscardTestChanges(GetStringArg(Args, TEXT("scope")), OutData, OutError);
+		}
+
+		// ── overlay state / configuration ──────────────────────────────
+		bool ToolOverlayState(const TSharedPtr<FJsonObject>& Args, FContext& Ctx,
+			TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			const TSharedPtr<FJsonObject> State = AgentOverlay::StateJson();
+			for (const auto& Pair : State->Values)
+			{
+				OutData->SetField(Pair.Key, Pair.Value);
+			}
+			return true;
+		}
+
+		bool ToolOverlayConfigure(const TSharedPtr<FJsonObject>& Args, FContext& Ctx,
+			TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			if (Args.IsValid())
+			{
+				bool bEnabled = false;
+				if (Args->TryGetBoolField(TEXT("enabled"), bEnabled))
+				{
+					AgentOverlay::SetEnabled(bEnabled);
+				}
+				double Seconds = 0.0;
+				if (Args->TryGetNumberField(TEXT("inactivity_seconds"), Seconds) && Seconds > 0.0)
+				{
+					AgentOverlay::SetInactivitySeconds(Seconds);
+				}
+			}
+			return ToolOverlayState(Args, Ctx, OutData, OutError);
+		}
+
+		// ── log_tail ───────────────────────────────────────────────────
+		// editor_exec 只拿得到 GEngine->Exec 的 Out 参数，而 UE_LOG 走日志文件 ——
+		// 于是"命令跑了但没结果"。这里按字节偏移读增量，直接返回新打的那些行。
+		bool ToolLogTail(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			const int32 WantLines = FMath::Clamp(GetIntArg(Args, TEXT("lines"), 200), 1, 5000);
+			const FString Filter = GetStringArg(Args, TEXT("filter"));
+			const FString Since = GetStringArg(Args, TEXT("since"), TEXT("last"));
+
+			const FString LogFilePath = FPaths::Combine(FPaths::ProjectLogDir(), FString(FApp::GetProjectName()) + TEXT(".log"));
+
+			// 引擎自己用写句柄开着这个文件，普通只读打开会 sharing violation —— 必须带 FILEREAD_AllowWrite。
+			// 走 FArchive 重载而不是 (FString&, const TCHAR*) 那个：后者要 EHashOptions，白白多引一个类型。
+			TUniquePtr<FArchive> Reader(IFileManager::Get().CreateFileReader(*LogFilePath, FILEREAD_AllowWrite));
+			if (!Reader.IsValid())
+			{
+				OutError = FString::Printf(TEXT("打不开日志（可能正在被写入）: %s"), *LogFilePath);
+				return false;
+			}
+
+			FString Text;
+			FFileHelper::LoadFileToString(Text, *Reader);
+
+			TArray<FString> AllLines;
+			Text.ParseIntoArrayLines(AllLines, false);
+
+			// "last" = 自上次调用之后新增的行。按**行数**记而不是字节偏移：
+			// UTF-8 多字节边界、日志被截断/轮转都不会把一行切成两半。
+			static int32 LastLineCount = 0;
+			int32 StartIndex = 0;
+			if (Since.Equals(TEXT("last"), ESearchCase::IgnoreCase) && LastLineCount > 0 && LastLineCount <= AllLines.Num())
+			{
+				StartIndex = LastLineCount;
+			}
+			LastLineCount = AllLines.Num();
+
+			TArray<FString> Matched;
+			for (int32 Index = StartIndex; Index < AllLines.Num(); ++Index)
+			{
+				if (Filter.IsEmpty() || AllLines[Index].Contains(Filter, ESearchCase::IgnoreCase))
+				{
+					Matched.Add(AllLines[Index]);
+				}
+			}
+			const int32 From = FMath::Max(0, Matched.Num() - WantLines);
+
+			TArray<TSharedPtr<FJsonValue>> Items;
+			for (int32 Index = From; Index < Matched.Num(); ++Index)
+			{
+				Items.Add(MakeShared<FJsonValueString>(Matched[Index]));
+			}
+
+			OutData->SetArrayField(TEXT("lines"), Items);
+			OutData->SetNumberField(TEXT("count"), Items.Num());
+			OutData->SetNumberField(TEXT("scanned"), AllLines.Num());
+			OutData->SetNumberField(TEXT("fromLine"), StartIndex);
+			OutData->SetStringField(TEXT("path"), LogFilePath);
+			return true;
+		}
+
+		// ── loaded_dlls ────────────────────────────────────────────────
+		// 回答"我刚才编的东西真的被加载了吗"：模块名 + 磁盘路径 + 修改时间 + 大小。
+		// 会话里两次误判（插件 DLL 没重链、项目模块只重链了 import lib）都靠肉眼比时间戳发现的。
+		bool ToolLoadedDlls(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			const FString Filter = GetStringArg(Args, TEXT("filter"));
+#if PLATFORM_WINDOWS
+			// 两次调用：先问需要多大缓冲，再枚举。固定 1024 会把后加载的模块（插件 DLL 往往靠后）挡在外面
+			DWORD Needed = 0;
+			if (!EnumProcessModules(GetCurrentProcess(), nullptr, 0, &Needed) || Needed == 0)
+			{
+				OutError = TEXT("EnumProcessModules 取大小失败");
+				return false;
+			}
+			TArray<HMODULE> Modules;
+			Modules.SetNumZeroed(static_cast<int32>(Needed / sizeof(HMODULE)) + 64);
+			if (!EnumProcessModules(GetCurrentProcess(), Modules.GetData(), Modules.Num() * sizeof(HMODULE), &Needed))
+			{
+				OutError = TEXT("EnumProcessModules 失败");
+				return false;
+			}
+			const int32 Count = FMath::Min<int32>(Modules.Num(), static_cast<int32>(Needed / sizeof(HMODULE)));
+
+			TArray<TSharedPtr<FJsonValue>> Items;
+			for (int32 Index = 0; Index < Count; ++Index)
+			{
+				TCHAR Buffer[MAX_PATH * 2] = {0};
+				if (GetModuleFileNameW(Modules[Index], Buffer, UE_ARRAY_COUNT(Buffer)) == 0)
+				{
+					continue;
+				}
+				const FString DllPath = FString(Buffer);
+				if (!Filter.IsEmpty() && !DllPath.Contains(Filter, ESearchCase::IgnoreCase))
+				{
+					continue;
+				}
+
+				// GetTimeStamp 返回 UTC；转成本地，否则跟 ls / 资源管理器差一个时区，看到会以为没编
+				const FDateTime UtcStamp = IFileManager::Get().GetTimeStamp(*DllPath);
+				const FDateTime Timestamp = UtcStamp + (FDateTime::Now() - FDateTime::UtcNow());
+				const int64 Size = IFileManager::Get().FileSize(*DllPath);
+
+				TSharedPtr<FJsonObject> Item = MakeShared<FJsonObject>();
+				Item->SetStringField(TEXT("name"), FPaths::GetCleanFilename(DllPath));
+				Item->SetStringField(TEXT("path"), DllPath);
+				Item->SetStringField(TEXT("mtime"), Timestamp.ToString(TEXT("%Y-%m-%d %H:%M:%S")));
+				Item->SetNumberField(TEXT("size"), static_cast<double>(Size));
+				Items.Add(MakeShared<FJsonValueObject>(Item));
+			}
+
+			OutData->SetArrayField(TEXT("dlls"), Items);
+			OutData->SetNumberField(TEXT("count"), Items.Num());
+			return true;
+#else
+			OutError = TEXT("loaded_dlls 只实现了 Windows");
+			return false;
+#endif
+		}
+
+		// ── live Editor / PIE runtime（实现在 Private/Pie/AgentPieRuntime.cpp）──
+		// 这些工具只在 GUI 编辑器里可用；commandlet 下由实现返回明确错误。
+		bool ToolEditorOpenMap(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			return AgentPie::EditorOpenMap(Args, OutData, OutError);
+		}
+
+		bool ToolPieStart(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			return AgentPie::PieStart(Args, OutData, OutError);
+		}
+
+		bool ToolPieStop(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			return AgentPie::PieStop(Args, OutData, OutError);
+		}
+
+		bool ToolPieState(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			return AgentPie::PieState(Args, OutData, OutError);
+		}
+
+		bool ToolPieActors(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			return AgentPie::PieActors(Args, OutData, OutError);
+		}
+
+		bool ToolPieObject(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			return AgentPie::PieObject(Args, OutData, OutError);
+		}
+
+		bool ToolPieComponents(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			return AgentPie::PieComponents(Args, OutData, OutError);
+		}
+
+		bool ToolPieExec(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			return AgentPie::PieExec(Args, OutData, OutError);
+		}
+
+		bool ToolPieTrace(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			return AgentPie::PieTrace(Args, OutData, OutError);
+		}
+
+		bool ToolPieInput(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			return AgentPie::PieInput(Args, OutData, OutError);
+		}
+
+		bool ToolPieInputBindings(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			return AgentPie::PieInputBindings(Args, OutData, OutError);
+		}
+
+		bool ToolPieScreenshot(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			return AgentPie::PieScreenshot(Args, OutData, OutError);
+		}
+
+		bool ToolPieReflect(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			return AgentPie::PieReflect(Args, OutData, OutError);
+		}
+
+		bool ToolPieObjectJson(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			return AgentPie::PieObjectJson(Args, OutData, OutError);
+		}
+
+		bool ToolPieSubsystemJson(const TSharedPtr<FJsonObject>& Args, FContext& Ctx, TSharedPtr<FJsonObject>& OutData, FString& OutError)
+		{
+			return AgentPie::PieSubsystemJson(Args, OutData, OutError);
+		}
+
 		const TMap<FString, FToolHandler>& Handlers()
 		{
 			static const TMap<FString, FToolHandler> Table = {
 				{ TEXT("ping"), &ToolPing },
 				{ TEXT("editor_state"), &ToolEditorState },
+				{ TEXT("editor_open_map"), &ToolEditorOpenMap },
+				{ TEXT("pie_start"), &ToolPieStart },
+				{ TEXT("pie_stop"), &ToolPieStop },
+				{ TEXT("pie_state"), &ToolPieState },
+				{ TEXT("pie_actors"), &ToolPieActors },
+				{ TEXT("pie_object"), &ToolPieObject },
+				{ TEXT("pie_components"), &ToolPieComponents },
+				{ TEXT("pie_exec"), &ToolPieExec },
+				{ TEXT("pie_trace"), &ToolPieTrace },
+				{ TEXT("pie_input"), &ToolPieInput },
+				{ TEXT("pie_input_bindings"), &ToolPieInputBindings },
+				{ TEXT("pie_screenshot"), &ToolPieScreenshot },
+				{ TEXT("pie_reflect"), &ToolPieReflect },
+				{ TEXT("pie_object_json"), &ToolPieObjectJson },
+				{ TEXT("pie_subsystem_json"), &ToolPieSubsystemJson },
 				{ TEXT("close_editor"), &ToolCloseEditor },
 				{ TEXT("list_assets"), &ToolListAssets },
 				{ TEXT("list_row_structs"), &ToolListRowStructs },
 				{ TEXT("export_asset"), &ToolExportAsset },
 				{ TEXT("import_asset"), &ToolImportAsset },
+				{ TEXT("set_object_property"), &ToolSetObjectProperty },
 				{ TEXT("create_asset"), &ToolCreateAsset },
 				{ TEXT("export_widget_tree"), &ToolExportWidgetTree },
 				{ TEXT("create_widget_blueprint"), &ToolCreateWidgetBlueprint },
@@ -2257,6 +3157,19 @@ namespace AgentTools
 				{ TEXT("hot_reload"), &ToolHotReload },
 				{ TEXT("hot_reload_status"), &ToolHotReloadStatus },
 				{ TEXT("run_python"), &ToolRunPython },
+				{ TEXT("editor_exec"), &ToolEditorExec },
+				{ TEXT("open_tab"), &ToolOpenTab },
+				{ TEXT("slate_input"), &ToolSlateInput },
+				{ TEXT("slate_screenshot"), &ToolSlateScreenshot },
+				{ TEXT("slate_dump"), &ToolSlateDump },
+				{ TEXT("change_journal_begin"), &ToolChangeJournalBegin },
+				{ TEXT("change_journal_report"), &ToolChangeJournalReport },
+				{ TEXT("change_journal_end"), &ToolChangeJournalEnd },
+				{ TEXT("change_journal_discard_test_changes"), &ToolChangeJournalDiscard },
+				{ TEXT("overlay_state"), &ToolOverlayState },
+				{ TEXT("overlay_configure"), &ToolOverlayConfigure },
+				{ TEXT("log_tail"), &ToolLogTail },
+				{ TEXT("loaded_dlls"), &ToolLoadedDlls },
 				{ TEXT("batch"), &ToolBatch },
 			};
 			return Table;
@@ -2315,6 +3228,10 @@ namespace AgentTools
 		TSharedPtr<FJsonObject> Data = MakeShared<FJsonObject>();
 		FString Error;
 		const bool bOk = DispatchTool(Tool, Args, Ctx, Data, Error);
+		if (bOk)
+		{
+			AgentChangeJournal::RecordMutationForTool(Tool, Args);
+		}
 
 		for (const FString& Line : Ctx.Logs)
 		{

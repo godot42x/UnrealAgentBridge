@@ -2,6 +2,7 @@
 
 #include "Bridge/AgentHttpServer.h"
 #include "Containers/Ticker.h"
+#include "Editor/AgentOverlay.h"
 #include "Modules/ModuleManager.h"
 
 IMPLEMENT_MODULE(FAgentBridgeModule, AgentBridge)
@@ -14,6 +15,7 @@ void FAgentBridgeModule::StartupModule()
 		return;
 	}
 
+	AgentOverlay::RegisterTicker();
 	HttpServer = MakeShareable(new FAgentHttpServer);
 
 	// 延后 3 秒再启动端点。
@@ -35,6 +37,7 @@ void FAgentBridgeModule::StartupModule()
 
 void FAgentBridgeModule::ShutdownModule()
 {
+	AgentOverlay::Shutdown();
 	if (HttpServer.IsValid())
 	{
 		HttpServer->Stop();

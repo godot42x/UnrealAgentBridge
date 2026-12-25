@@ -51,7 +51,7 @@ namespace AssetCatalog
 
 		const FString Trimmed = InDir.TrimStartAndEnd();
 
-		// 已是 Content 虚拟路径（/Game/...、/Plugin/...、/GTFeature/...）：直接使用。
+		// 已是 Content 虚拟路径（/Game/...、/Plugin/...、/YourFeature/...）：直接使用。
 		// 注意单斜杠开头才是包路径，// 开头是 UNC 磁盘路径，不能误判。
 		if (Trimmed.Len() > 1 && Trimmed[0] == TEXT('/') && Trimmed[1] != TEXT('/'))
 		{
@@ -60,7 +60,7 @@ namespace AssetCatalog
 		}
 
 		// 磁盘路径：查**挂载点**换算成包路径。
-		// 不能靠 TryConvertFilenameToLongPackageName 探测（老写法拼 __GT_Probe__.uasset）：
+		// 不能靠 TryConvertFilenameToLongPackageName 探测（老写法拼 __AgentBridge_Probe__.uasset）：
 		// 它找不到挂载点时会把「输入路径去掉扩展名」直接当结果返回，只要结果里没有 . \ : 就算成功，
 		// 于是不在任何挂载点下的目录会假成功。TryGetMountPointForPath 只在真命中挂载点时返回 true，
 		// 正是这里要的语义（未挂载 → false，调用方据此放弃扫描，而不是去扫一个不存在的包路径）。
@@ -124,7 +124,7 @@ namespace AssetCatalog
 
 			FString Probe;
 			// 用 Try* 版本：未挂载的包路径返回 false，而不是走 Fatal 把编辑器打崩
-			if (!FPackageName::TryConvertLongPackageNameToFilename(Trimmed + TEXT("/__GT_Probe__"), Probe))
+			if (!FPackageName::TryConvertLongPackageNameToFilename(Trimmed + TEXT("/__AgentBridge_Probe__"), Probe))
 			{
 				return false;
 			}
@@ -312,7 +312,7 @@ namespace AssetCatalog
 			// 而本函数被 GUI RefreshCache 高频调用，扫描即全量加载会把所有配置表拉进内存。
 			// 白名单延后到 BatchExportAll 导出循环内收集（那里反正要 LoadAsset，零额外加载）。
 
-			// 资产包路径相对源包路径的子目录（如 /GTFeature/Data/Shared/Sub/Foo -> Sub）
+			// 资产包路径相对源包路径的子目录（如 /YourFeature/Data/Shared/Sub/Foo -> Sub）
 			const FString AssetPackagePath = FPackageName::ObjectPathToPackageName(Entry.ObjectPath);
 			// 注意目录边界：前缀必须恰好是目录边界，避免 /Data/SharedX 被误判为 /Data/Shared 的子路径
 			if (AssetPackagePath.Len() > SourcePackagePath.Len()

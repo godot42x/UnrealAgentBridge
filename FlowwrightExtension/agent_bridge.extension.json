@@ -1,0 +1,24 @@
+{
+  "schema": "flowwright.extension/v1",
+  "id": "agent_bridge",
+  "title": "Unreal AgentBridge extension",
+  "description": "AgentBridge's implementation of the Flowwright Unreal extension: bridge adapter, host profile and provider built on the generic flowwright-unreal middle layer.",
+  "root": ".",
+  "api_version": "5",
+  "min_api_version": "5",
+  "providers": [
+    {
+      "id": "unreal",
+      "descriptor": "agent_bridge.provider.json",
+      "module": "agent_bridge_flowwright.provider",
+      "factory": "create_provider"
+    }
+  ],
+  "actions": [
+    {
+      "manifest": "unreal.actions.json",
+      "module": "agent_bridge_flowwright.actions",
+      "factory": "create_registry"
+    }
+  ]
+}

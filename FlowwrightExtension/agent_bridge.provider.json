@@ -1,0 +1,135 @@
+{
+  "$schema": "https://flowwright.dev/schema/provider/v1",
+  "schema": "flowwright.provider/v1",
+  "id": "unreal",
+  "title": "Unreal Editor provider (AgentBridge)",
+  "description": "AgentBridge implementation of the Flowwright Unreal provider over the generic flowwright-unreal middle layer: live GUI Editor/PIE sessions via HostManager (adopt existing editor or launch with explicit allow_launch; external editors are never stopped), warm Editor pool with reset and idle eviction, change-journal dirty-safe close, screenshot evidence, and headless Automation regression. Transport uses the project-local AgentBridge plugin and sidecar for UE < 5.8.",
+  "api_version": "5",
+  "min_api_version": "5",
+  "capabilities": [
+    "unreal",
+    "headless_automation",
+    "live_editor",
+    "pie",
+    "runtime_input",
+    "evidence"
+  ],
+  "target": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "backend": {
+        "type": "string",
+        "enum": [
+          "auto",
+          "live",
+          "offline"
+        ]
+      },
+      "asset_policy": {
+        "type": "string",
+        "enum": [
+          "warm",
+          "cold",
+          "read_only"
+        ],
+        "description": "资产安全策略：warm 默认暖复用；cold 每 Flow 启动专用冷 Editor、结束即停、不复用可能残留测试后包内存的暖实例；read_only 拒绝写入类工具与 run_python/editor_exec/run_batch 逃生舱。不实现资产回滚（rollback 明确拒绝）。"
+      },
+      "journal_policy": {
+        "type": "string",
+        "enum": [
+          "strict",
+          "warn",
+          "off"
+        ],
+        "description": "Dirty-safe close policy when an unknown/unattributed write occurred or the change journal is unavailable: strict hands off permanently, warn keeps retryable, off ignores the uncertainty."
+      },
+      "bridge": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Bridge adapter name; default agent_bridge (AgentBridge's adapter over the project-local plugin and sidecar)."
+      },
+      "project_root": {
+        "type": "string",
+        "minLength": 1
+      },
+      "allow_launch": {
+        "type": "boolean",
+        "description": "live 时若没有已运行的编辑器，是否允许 HostManager 拉起一个 Development 编辑器（默认 true）。"
+      },
+      "map": {
+        "type": "string",
+        "description": "拉起编辑器时可选的启动地图长包路径。"
+      },
+      "startup_timeout_s": {
+        "type": "number",
+        "exclusiveMinimum": 0
+      },
+      "lease_ttl_s": {
+        "type": "number",
+        "exclusiveMinimum": 0
+      },
+      "wait_timeout_s": {
+        "type": "number",
+        "minimum": 0
+      },
+      "stop_on_close": {
+        "type": "boolean",
+        "description": "Flow 结束时是否停止本轮拉起的 owned 编辑器；external 编辑器永远只 detach 不杀进程。默认 false（保留）。"
+      },
+      "stop_pie_on_close": {
+        "type": "boolean",
+        "description": "Flow 结束时是否调用 pie_stop 清理仍在运行的 PIE；external 编辑器本身仍只 detach。默认 false。"
+      },
+      "idle_ttl_s": {
+        "type": "number",
+        "exclusiveMinimum": 0,
+        "description": "owned 编辑器空闲多久后被后台回收（秒），默认 480（8 分钟）。"
+      },
+      "pool_capacity": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "编辑器池容量（并发 slot 数），默认 1。"
+      },
+      "reaper_interval_s": {
+        "type": "number",
+        "exclusiveMinimum": 0,
+        "description": "后台空闲回收器扫描间隔（秒），默认 30。"
+      },
+      "background_reaper": {
+        "type": "boolean",
+        "description": "Flow 结束保留 owned 编辑器时是否启动后台空闲回收进程，默认 true。"
+      },
+      "reset": {
+        "description": "每个 Flow 开始前的暖启动重置序列：false 关闭；true/字符串（地图）或对象 {enabled, stop_pie, map, wait_s}。默认停止残留 PIE。",
+        "oneOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "string"
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "stop_pie": {
+                "type": "boolean"
+              },
+              "map": {
+                "type": "string"
+              },
+              "wait_s": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

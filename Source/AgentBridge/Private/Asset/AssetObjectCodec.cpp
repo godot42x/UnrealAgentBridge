@@ -11,7 +11,7 @@
 #include "JsonObjectConverter.h"
 #include "UObject/UnrealType.h"
 
-namespace GTJsonExporter
+namespace AssetJsonExporter
 {
 	static constexpr int32 MaxInlineDepth = 16;
 
@@ -345,7 +345,7 @@ bool FAssetObjectCodec::ExportObjectToJsonString(const UObject* Object, FString&
 	const bool bFilterByPaths = Scope == AssetExportFilter::EExportScope::Whitelist;
 
 	TSet<const UObject*> ActiveObjects;
-	const TSharedRef<FJsonObject> ExportObject = GTJsonExporter::BuildExportObject(Object, ActiveObjects, 0).ToSharedRef();
+	const TSharedRef<FJsonObject> ExportObject = AssetJsonExporter::BuildExportObject(Object, ActiveObjects, 0).ToSharedRef();
 
 	// 字段过滤：后置裁剪 Properties（与 DT 侧共用同一套 path 语义，嵌套字段也可精确导出）
 	if (bFilterByPaths)
@@ -374,8 +374,8 @@ bool FAssetObjectCodec::ExportObjectToJsonString(const UObject* Object, FString&
 	}
 
 	return bPrettyPrint
-		? GTJsonExporter::WriteJsonString<TPrettyJsonPrintPolicy<TCHAR>>(ExportObject, OutJson)
-		: GTJsonExporter::WriteJsonString<TCondensedJsonPrintPolicy<TCHAR>>(ExportObject, OutJson);
+		? AssetJsonExporter::WriteJsonString<TPrettyJsonPrintPolicy<TCHAR>>(ExportObject, OutJson)
+		: AssetJsonExporter::WriteJsonString<TCondensedJsonPrintPolicy<TCHAR>>(ExportObject, OutJson);
 }
 
 bool FAssetObjectCodec::ImportObjectFromJsonString(UObject* Object, const FString& InJson)

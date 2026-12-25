@@ -34,6 +34,16 @@ public class AgentBridge : ModuleRules
 				"Slate",
 				"SlateCore",
 				"Projects",
+				// Slate 输入事件要用 EKeys / FKey（在 InputCore 里，不在 SlateCore）
+				"InputCore",
+				// live PIE 输入映射自检（读取当前 EnhancedInput 映射上下文与按键绑定）
+				"EnhancedInput",
+				// 编辑器 UI 工具（open_tab）：LevelEditor 的 TabManager 才是道具刷新/WorldSettings/Details
+				// 这些面板的宿主，全局 TabManager 找不到它们
+				"LevelEditor",
+				// 窗口铺满工作区（FitWindowToWorkArea）要 FDisplayMetrics::RebuildDisplayMetrics，
+				// 它在 ApplicationCore，不在 SlateCore（漏了会 LNK2019）
+				"ApplicationCore",
 				// 控件树导出（AgentWidgetTreeExport）：UPanelWidget 在 UMG，UWidgetBlueprint 在 UMGEditor
 				"UMG",
 				"UMGEditor",

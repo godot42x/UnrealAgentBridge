@@ -1,7 +1,7 @@
 {
 	"FileVersion": 3,
-	"Version": 1,
-	"VersionName": "0.1.0",
+	"Version": 2,
+	"VersionName": "0.2.0",
 	"FriendlyName": "Agent Bridge",
 	"Description": "Editor-side tool endpoint for external coding agents. Exposes a narrow, local-only surface for data asset inspection and editing, usable both with the editor running and headless.",
 	"Category": "Other",
@@ -22,6 +22,10 @@
 		}
 	],
 	"Plugins": [
+		{
+			"Name": "EnhancedInput",
+			"Enabled": true
+		},
 		{
 			"Name": "PythonScriptPlugin",
 			"Enabled": true

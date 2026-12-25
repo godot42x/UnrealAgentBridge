@@ -16,6 +16,7 @@
 #include "Interfaces/IHttpRequest.h"
 #include "Interfaces/IHttpResponse.h"
 #include "Misc/App.h"
+#include "Misc/CommandLine.h"
 #include "Misc/DateTime.h"
 #include "Misc/EngineVersion.h"
 #include "Misc/FileHelper.h"
@@ -140,6 +141,11 @@ namespace
 		Root->SetStringField(TEXT("heartbeatUtc"), FDateTime::UtcNow().ToIso8601());
 		Root->SetStringField(TEXT("invokePath"), InvokePath);
 		Root->SetStringField(TEXT("healthPath"), HealthPath);
+		FString Slot;
+		if (FParse::Value(FCommandLine::Get(), TEXT("AgentBridgeSlot="), Slot) && !Slot.IsEmpty())
+		{
+			Root->SetStringField(TEXT("slot"), Slot);
+		}
 
 		FString Serialized;
 		TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Serialized);

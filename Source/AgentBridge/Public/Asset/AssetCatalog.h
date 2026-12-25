@@ -60,7 +60,7 @@ namespace AssetCatalog
 	 */
 	AGENTBRIDGE_API TArray<FAssetCatalogEntry> ScanAssetEntries(const FString& SourceContentDir);
 
-	/** 磁盘目录（如 D:/xx/Content/Data）→ 包路径（如 /GTFeature/Data）。已是包路径则原样返回。失败返回 false */
+	/** 磁盘目录（如 D:/xx/Content/Data）→ 包路径（如 /YourFeature/Data）。已是包路径则原样返回。失败返回 false */
 	bool DiskDirToPackagePath(const FString& InDiskDir, FString& OutPackagePath);
 
 	/**

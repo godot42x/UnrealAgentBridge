@@ -119,7 +119,7 @@ PROJECT_ROOT = _find_project_root()
 
 # 会改动磁盘/资产内存的工具。写操作遇到真编辑器时要额外确认，
 # 因为编辑器里可能有人的未保存改动，agent 写进去会和人工操作互相覆盖。
-WRITE_TOOLS = frozenset(["import_asset", "create_asset", "run_python"])
+WRITE_TOOLS = frozenset(["import_asset", "set_object_property", "create_asset", "run_python"])
 
 
 def log(msg):
@@ -141,6 +141,9 @@ class Config:
         # 第一道门禁：默认不暴露 run_python。设为 1 才让 agent 看见这个工具。
         # 注意这不代表脚本一定能跑——引擎侧还有第二道门禁（AgentBridge.EnablePython）。
         self.enable_python = os.environ.get("AGENT_BRIDGE_ENABLE_PYTHON", "0").strip() in ("1", "true", "TRUE", "yes")
+        # 显式 slot 选择：同一工程有多个暖 Editor 时用 AGENT_BRIDGE_SLOT 或 --slot 指定
+        # 要路由到哪个实例（例如 slot-0 / slot-1）；未指定时多实例仍拒绝猜测。
+        self.slot = os.environ.get("AGENT_BRIDGE_SLOT", "").strip()
         # 写操作是否允许打到"真编辑器"上。默认禁止：编辑器里可能有人的未保存改动，
         # agent 直接写会与人工操作互相覆盖，且这种覆盖不留痕迹。
         self.allow_editor_write = os.environ.get("AGENT_BRIDGE_ALLOW_EDITOR_WRITE", "0").strip() in (
@@ -368,27 +371,60 @@ class LiveBackend:
         self.instances = []       # 本工程当前活着的实例
         self.stale = []           # 崩溃残留
         self.conflict = []        # 同一工程有多个实例——危险状态，不自动选
+        self.selected = None      # 当前路由到的实例
+        self.missing_slot = ""    # 显式指定了 slot 但没找到对应实例
+
+    @staticmethod
+    def _matches_slot(item, slot):
+        item_slot = str(item.get("slot") or "").strip()
+        if item_slot == slot:
+            return True
+        # 兼容旧版无 slot 字段的实例：按 slot-0 处理（与 HostDriver 一致）。
+        return slot == "slot-0" and not item_slot
+
+    def available_slots(self):
+        return sorted({str(item.get("slot") or "").strip() for item in self.instances})
 
     def resolve(self):
         """
         确定该连哪个实例。返回 True 表示已确定。
 
         规则：
+          指定了 slot（--slot / AGENT_BRIDGE_SLOT）→ 只匹配该 slot 的实例
           1 个实例   → 用它
           0 个实例   → 回退到常量端口（兼容插件未写文件的情况，例如首次启动的十几秒）
           >1 个实例  → 不算"确定"。同工程的多个编辑器各持一份资产内存，
-                       保存时会互相静默覆盖。这时**必须由人决定留哪个**，
-                       所以这里记下冲突、让上层给出明确提示，而不是随便挑一个。
+                       保存时会互相静默覆盖。这时**必须由人决定留哪个**（或显式指定
+                       slot），所以这里记下冲突、让上层给出明确提示，而不是随便挑一个。
 
         每次都重新读目录、不做永久缓存：用户可能中途关掉一个实例，
         缓存住"冲突"会让后续调用一直失败。
         """
         self.conflict = []
+        self.missing_slot = ""
+        self.selected = None
         alive, stale = read_instances(self.config)
         self.instances = alive
         self.stale = stale
 
+        requested_slot = str(getattr(self.config, "slot", "") or "").strip()
+        if requested_slot:
+            matching = [
+                item for item in alive
+                if self._matches_slot(item, requested_slot)
+            ]
+            if len(matching) == 1:
+                self.selected = matching[0]
+                self.base = "http://127.0.0.1:%d" % matching[0]["port"]
+                return True
+            if len(matching) > 1:
+                self.conflict = matching
+                return False
+            self.missing_slot = requested_slot
+            return False
+
         if len(alive) == 1:
+            self.selected = alive[0]
             self.base = "http://127.0.0.1:%d" % alive[0]["port"]
             return True
 
@@ -824,13 +860,17 @@ def help_text(config, router):
 
     target = _resolve_build_target(config)
     project_name = os.path.splitext(os.path.basename(config.project or ""))[0] or "<未找到 .uproject>"
-    data_root = "(需引擎上下文才能确定，status 会给出)"
     if router.live.conflict:
         endpoint_line = "conflict（%d 个实例，见 status）" % len(router.live.conflict)
+    elif router.live.missing_slot:
+        endpoint_line = "未找到 slot %s（可用: %s）" % (
+            router.live.missing_slot,
+            ", ".join(router.live.available_slots()) or "<无>")
     elif live:
-        picked = router.live.instances[0] if router.live.instances else None
-        endpoint_line = "%s（自动挑选%s）" % (
+        picked = router.live.selected
+        endpoint_line = "%s（%s%s）" % (
             router.live.base.rsplit(":", 1)[-1],
+            "slot %s" % picked.get("slot") if picked and picked.get("slot") else "自动挑选",
             "，PID %s" % picked.get("pid") if picked else "")
     else:
         endpoint_line = "编辑器未开"
@@ -853,6 +893,7 @@ def help_text(config, router):
         "  2. list_row_structs    —— 建表前确认 row struct 存在（需要 USTRUCT）",
         "  3. export_asset        —— 改已有表：先导出看现状",
         "  4. import_asset        —— 先 dryRun:true 校验，再 dryRun:false 实写",
+        "     set_object_property  —— DA 改单字段（set/append/remove/mapSet/mapRemove），不碰其它字段",
         "  5. create_asset        —— 新建 DataTable/DataAsset/Blueprint",
         "",
         "三、两条后端，能力不同（重要）",
@@ -874,7 +915,8 @@ def help_text(config, router):
         "  · import_asset 不先 dryRun 就实写，字段可能被静默清成默认值",
         "  · 新增 USTRUCT 后没重新编译并重启编辑器，create_asset 会报找不到类",
         "  · 端口自动挑选（8731 起），没有配置项；实例身份靠工程绝对路径，不靠端口",
-        "  · 同一工程开两个编辑器 = 两份资产内存，写入会互相覆盖——status 会报冲突，必须先关掉一个",
+        "  · 同一工程开两个编辑器 = 两份资产内存，写入会互相覆盖——status 会报冲突；"
+        "暖池多 slot 场景用 --slot <slot> / AGENT_BRIDGE_SLOT 显式路由到目标实例",
         "  · 编辑器刚启动约 16~28s 内端点未就绪，此时调用会退回离线",
         "  · list_assets 不猜目录：dir 请按项目实际结构显式传入（默认只扫 /Game）",
     ]
@@ -972,6 +1014,38 @@ def tool_definitions(enable_python=False):
             },
         },
         {
+            "name": "set_object_property",
+            "description": (
+                "改 DataAsset / 任意 UObject 的单个属性，其它字段不碰。"
+                "import_asset 是全量覆盖，改一个键也要重拼整个 Properties，抄漏一个字段就会把它清成默认值——"
+                "TMap 型 DA 尤其致命（漏一条等于删一张表）。日常增量修改走这个。"
+                "mode=set 覆盖 / append 追加数组 / remove 删数组元素 / mapSet 写 TMap 键 / mapRemove 删 TMap 键。"
+                "不支持 Instanced 子对象（如 Experience 的 Actions 元素），会明确报错。"
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "objectPath": {"type": "string", "description": "资产长包路径，如 /Game/Config/DA_Foo"},
+                    "property": {"type": "string", "description": "属性名，必须是该 UClass 上的真实 UPROPERTY"},
+                    "mode": {
+                        "type": "string",
+                        "enum": ["set", "append", "remove", "mapSet", "mapRemove"],
+                        "description": "默认 set",
+                    },
+                    "value": {
+                        "type": "string",
+                        "description": "新值的 JSON 文本（set/append/mapSet 必填）；字符串要带引号，如 \"abc\"",
+                    },
+                    "mapKey": {"type": "string", "description": "mapSet / mapRemove 的键"},
+                    "index": {"type": "integer", "description": "remove 的下标，缺省删最后一个"},
+                    "dryRun": {"type": "boolean", "description": "true=只返回 before/after 计划值，不写内存不落盘"},
+                    "vcsPolicy": _vcs_param(),
+                    "backend": _backend_param(),
+                },
+                "required": ["objectPath", "property"],
+            },
+        },
+        {
             "name": "export_widget_tree",
             "description": (
                 "导出 WidgetBlueprint 的控件树布局（层级/类名/锚点/对齐/内边距/文本字体/画刷），"
@@ -1011,7 +1085,7 @@ def tool_definitions(enable_python=False):
                     "assetPath": {"type": "string", "description": "长包路径，如 /Game/UI/Inventory/WBP_Inventory"},
                     "parentClass": {
                         "type": "string",
-                        "description": "UUserWidget 派生的父类：短名（GTInventoryWidget）或完整路径（/Script/Module.Class）",
+                        "description": "UUserWidget 派生的父类：短名（InventoryWidget）或完整路径（/Script/Module.Class）",
                     },
                     "rootPanel": {
                         "type": "string",
@@ -1321,6 +1395,337 @@ def tool_definitions(enable_python=False):
             }
         )
 
+    tools.extend(
+        [
+            {
+                "name": "editor_open_map",
+                "description": (
+                    "在 live 编辑器里加载一张关卡（长包路径，如 /Game/Maps/L_Main）。"
+                    "PIE 正在运行/排队，或存在未保存修改时会拒绝，避免丢用户工作；内容路径已加载时直接复用。"
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "map": {"type": "string"},
+                        "backend": _backend_param(),
+                    },
+                    "required": ["map"],
+                },
+            },
+            {
+                "name": "pie_start",
+                "description": (
+                    "请求在当前 live 编辑器里启动 In-Process PIE（需要 live 宿主）。"
+                    "请求在下一帧生效；请轮询 pie_state 的 ready=true。可选 map 覆盖地图，"
+                    "start_location/start_rotation 支持 Play From Here。"
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "map": {"type": "string"},
+                        "start_location": {},
+                        "start_rotation": {},
+                        "backend": _backend_param(),
+                    },
+                },
+            },
+            {
+                "name": "pie_stop",
+                "description": "请求结束当前 PIE 会话（下一帧生效）；随后轮询 pie_state.pieRunning=false。",
+                "inputSchema": {"type": "object", "properties": {"backend": _backend_param()}},
+            },
+            {
+                "name": "pie_state",
+                "description": (
+                    "PIE 与编辑器世界状态：pieRunning/ready/map/timeSeconds/gameMode/players。"
+                    "每个 player 含 controller、pawn、location、controlRotation、view rotation。"
+                ),
+                "inputSchema": {"type": "object", "properties": {"backend": _backend_param()}},
+            },
+            {
+                "name": "pie_actors",
+                "description": (
+                    "在 PIE 世界里查找 Actor。class 按 UClass 名或类层次匹配（如 BreakableCrate / "
+                    "BP_BreakableCrate_C）；也可按 name/label/tag/near+radius 过滤；props 数组反射读取 UPROPERTY。"
+                    "返回稳定 id（对象路径）、class、location/rotation/velocity/lifespan 与 properties。"
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "class": {"type": "string"},
+                        "name": {"type": "string"},
+                        "label": {"type": "string"},
+                        "tag": {"type": "string"},
+                        "near": {},
+                        "radius": {"type": "number"},
+                        "props": {"type": "array", "items": {"type": "string"}},
+                        "limit": {"type": "integer"},
+                        "backend": _backend_param(),
+                    },
+                },
+            },
+            {
+                "name": "pie_object",
+                "description": "读取 PIE 世界里单个 Actor 的详情与指定 UPROPERTY（actor 传 pie_actors 返回的 id/名字）。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "actor": {"type": "string"},
+                        "props": {"type": "array", "items": {"type": "string"}},
+                        "backend": _backend_param(),
+                    },
+                    "required": ["actor"],
+                },
+            },
+            {
+                "name": "pie_components",
+                "description": (
+                    "列出 PIE Actor 的所有组件及 Scene/SpringArm/Camera 关键属性（默认读当前玩家 Pawn）。"
+                    "props 可额外反射读取各组件上的 UPROPERTY；用于确认组件结构、背包/装备容器与武器状态。"
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "actor": {"type": "string"},
+                        "player": {"type": "integer"},
+                        "props": {"type": "array", "items": {"type": "string"}},
+                        "depth": {"type": "integer", "minimum": 0, "maximum": 8},
+                        "backend": _backend_param(),
+                    },
+                },
+            },
+            {
+                "name": "pie_exec",
+                "description": "在 PIE 世界的上下文里执行控制台命令（GEngine->Exec），返回输出。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "cmd": {"type": "string"},
+                        "backend": _backend_param(),
+                    },
+                    "required": ["cmd"],
+                },
+            },
+            {
+                "name": "pie_trace",
+                "description": (
+                    "PIE 世界只读射线检测。未传 start 时从当前玩家相机位置与朝向出发；"
+                    "可按 end 或 direction+distance 指定终点。channel 支持 weapon/weapon_capsule/"
+                    "visibility/camera/worldstatic/worlddynamic/pawn/physicsbody/interaction，默认 weapon；"
+                    "传 profile 时改用 LineTraceMultiByProfile（会返回 Overlap 命中，anyHit/overlapHit）。"
+                    "默认忽略当前玩家 Pawn 及其挂接 Actor，返回命中 Actor、组件、命中点、法线与距离。"
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "start": {},
+                        "rotation": {},
+                        "end": {},
+                        "direction": {},
+                        "distance": {"type": "number"},
+                        "channel": {
+                            "type": "string",
+                            "enum": [
+                                "weapon",
+                                "weapon_capsule",
+                                "interaction",
+                                "visibility",
+                                "camera",
+                                "worldstatic",
+                                "worlddynamic",
+                                "pawn",
+                                "physicsbody",
+                            ],
+                        },
+                        "profile": {"type": "string"},
+                        "ignore_pawn": {"type": "boolean"},
+                        "ignore_actors": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                        },
+                        "player": {"type": "integer"},
+                        "backend": _backend_param(),
+                    },
+                },
+            },
+            {
+                "name": "pie_input",
+                "description": (
+                    "向 PIE 玩家输入栈发送真实输入（APlayerController::InputKey / AddYawInput / AddPitchInput）。"
+                    "action: key_down/key_up/tap/hold（key 为 FKey 名，如 W/E/SpaceBar/LeftMouseButton，tap/hold 支持 duration_ms）；"
+                    "release_all；look_delta（yaw/pitch 度）；look_at（target 或 actor，用视角输入转向并俯仰瞄准）；"
+                    "teleport（location/rotation，供端到端场景布置，不替代真实拾取/瞄准/开火输入）。"
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string"},
+                        "key": {"type": "string"},
+                        "duration_ms": {"type": "number"},
+                        "target": {},
+                        "actor": {"type": "string"},
+                        "yaw": {"type": "number"},
+                        "pitch": {"type": "number"},
+                        "location": {},
+                        "rotation": {},
+                        "player": {"type": "integer"},
+                        "backend": _backend_param(),
+                    },
+                    "required": ["action"],
+                },
+            },
+            {
+                "name": "pie_input_bindings",
+                "description": (
+                    "读取 PIE 玩家当前生效的 EnhancedInput 映射上下文、Action 与物理按键绑定；"
+                    "可选 context 指定 IMC 资产长路径，额外导出该资产内的原始按键映射。"
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "context": {"type": "string"},
+                        "backend": _backend_param(),
+                    },
+                },
+            },
+            {
+                "name": "pie_screenshot",
+                "description": "对当前编辑器/PIE 窗口做离屏截图并保存 PNG（不依赖桌面可见），返回绝对路径与尺寸。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "name": {"type": "string"},
+                        "title": {"type": "string"},
+                        "x": {"type": "number"},
+                        "y": {"type": "number"},
+                        "w": {"type": "number"},
+                        "h": {"type": "number"},
+                        "include_overlay": {
+                            "type": "boolean",
+                            "description": "true 时把 AgentBridge 全屏 overlay 合成进截图；默认 false（不含 overlay）",
+                        },
+                        "backend": _backend_param(),
+                    },
+                },
+            },
+            {
+                "name": "pie_reflect",
+                "description": (
+                    "通用 UObject 反射读取（只读）：按 objectPath / actor / subsystem 定位对象，"
+                    "读取指定 UPROPERTY 或全部属性；嵌套 USTRUCT/数组按 depth 递归展开，对象引用返回路径。"
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "objectPath": {"type": "string"},
+                        "actor": {"type": "string"},
+                        "subsystem": {"type": "string"},
+                        "property": {"type": "string"},
+                        "props": {"type": "array", "items": {"type": "string"}},
+                        "depth": {"type": "integer", "minimum": 0, "maximum": 8},
+                        "backend": _backend_param(),
+                    },
+                },
+            },
+            {
+                "name": "pie_object_json",
+                "description": (
+                    "通用 UFUNCTION 调用：调用 PIE Actor 上的无参 UFUNCTION，要求返回 FString（JSON），并解析为对象。"
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "actor": {"type": "string"},
+                        "function": {"type": "string"},
+                        "backend": _backend_param(),
+                    },
+                    "required": ["actor", "function"],
+                },
+            },
+            {
+                "name": "pie_subsystem_json",
+                "description": (
+                    "通用 UFUNCTION 调用：调用 PIE 世界子系统上的无参 UFUNCTION（返回 FString JSON）并解析。"
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "class": {"type": "string"},
+                        "function": {"type": "string"},
+                        "backend": _backend_param(),
+                    },
+                    "required": ["class", "function"],
+                },
+            },
+            {
+                "name": "change_journal_begin",
+                "description": "开始一个测试改动日志 scope：记录当前用户已脏的包作为基线，之后归类测试脏改动与用户脏改动。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "scope": {"type": "string"},
+                        "label": {"type": "string"},
+                        "backend": _backend_param(),
+                    },
+                },
+            },
+            {
+                "name": "change_journal_report",
+                "description": "读取改动日志分类报告：preExistingDirty（用户既有脏改动）与 testDirty（测试产生脏改动）。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "scope": {"type": "string"},
+                        "backend": _backend_param(),
+                    },
+                },
+            },
+            {
+                "name": "change_journal_end",
+                "description": "结束改动日志 scope 并持久化最终分类报告。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "scope": {"type": "string"},
+                        "backend": _backend_param(),
+                    },
+                },
+            },
+            {
+                "name": "change_journal_discard_test_changes",
+                "description": "只丢弃测试产生的脏改动（清除其 dirty 标记）；用户既有脏改动保持不变。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "scope": {"type": "string"},
+                        "backend": _backend_param(),
+                    },
+                },
+            },
+            {
+                "name": "overlay_state",
+                "description": "查询 AgentBridge 全屏 overlay 状态（启停、是否可见、当前指针/按键提示、超时与屏幕矩形）。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"backend": _backend_param()},
+                },
+            },
+            {
+                "name": "overlay_configure",
+                "description": "配置 AgentBridge overlay：enabled 启停、inactivity_seconds 无输入自动隐藏秒数；返回最新状态。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {"type": "boolean"},
+                        "inactivity_seconds": {"type": "number"},
+                        "backend": _backend_param(),
+                    },
+                },
+            },
+        ]
+    )
+
     return tools
 
 
@@ -1332,6 +1737,7 @@ TOOL_TO_ENGINE = {
     "list_row_structs": "list_row_structs",
     "export_asset": "export_asset",
     "import_asset": "import_asset",
+    "set_object_property": "set_object_property",
     "create_asset": "create_asset",
     "export_widget_tree": "export_widget_tree",
     "create_widget_blueprint": "create_widget_blueprint",
@@ -1344,7 +1750,54 @@ TOOL_TO_ENGINE = {
     "hot_reload_status": "hot_reload_status",
     "run_batch": "batch",
     "run_python": "run_python",
+    "editor_open_map": "editor_open_map",
+    "pie_start": "pie_start",
+    "pie_stop": "pie_stop",
+    "pie_state": "pie_state",
+    "pie_actors": "pie_actors",
+    "pie_object": "pie_object",
+    "pie_components": "pie_components",
+    "pie_exec": "pie_exec",
+    "pie_trace": "pie_trace",
+    "pie_input": "pie_input",
+    "pie_input_bindings": "pie_input_bindings",
+    "pie_screenshot": "pie_screenshot",
+    "pie_reflect": "pie_reflect",
+    "pie_object_json": "pie_object_json",
+    "pie_subsystem_json": "pie_subsystem_json",
+    "change_journal_begin": "change_journal_begin",
+    "change_journal_report": "change_journal_report",
+    "change_journal_end": "change_journal_end",
+    "change_journal_discard_test_changes": "change_journal_discard_test_changes",
+    "overlay_state": "overlay_state",
+    "overlay_configure": "overlay_configure",
 }
+
+LIVE_ONLY_TOOLS = frozenset(
+    {
+        "editor_open_map",
+        "pie_start",
+        "pie_stop",
+        "pie_state",
+        "pie_actors",
+        "pie_object",
+        "pie_components",
+        "pie_exec",
+        "pie_trace",
+        "pie_input",
+        "pie_input_bindings",
+        "pie_screenshot",
+        "pie_reflect",
+        "pie_object_json",
+        "pie_subsystem_json",
+        "change_journal_begin",
+        "change_journal_report",
+        "change_journal_end",
+        "change_journal_discard_test_changes",
+        "overlay_state",
+        "overlay_configure",
+    }
+)
 
 
 def format_result(result):
@@ -1449,7 +1902,7 @@ def _assert_target_identity(router, name):
     写操作前确认"对端是谁"。
 
     为什么必须做：同一个端口上可能坐着
-      - 本工程的编辑器（用户开着 Lyra 干活）
+      - 本工程的编辑器（用户开着编辑器干活）
       - **另一个工程的编辑器**（端口凑巧相同）
     后者往 .uasset 里写，是把改动写到了错误的地方——而且不会报错。
 
@@ -1516,15 +1969,29 @@ def _format_instance_conflict(live):
         "",
     ]
     for item in live.conflict:
-        lines.append("  · PID %-6s 端口 %-5s 工程 %s"
-                     % (item.get("pid"), item.get("port"), item.get("project") or "?"))
+        lines.append("  · PID %-6s 端口 %-5s slot %-8s 工程 %s"
+                     % (item.get("pid"), item.get("port"),
+                        item.get("slot") or "<none>", item.get("project") or "?"))
+    available = live.available_slots()
     lines += [
         "",
-        "处理方式（二选一）：",
-        "  · 让用户关掉不要的那个（先保存；本项目可用 close_editor {save:true}，但需用户同意）",
+        "处理方式：",
+        "  · 显式指定 slot 路由到目标实例：启动 sidecar 时加 --slot <slot>，"
+        "或设 AGENT_BRIDGE_SLOT=<slot>（可用 slot: %s）"
+        % (", ".join(slot or "<none>" for slot in available) or "<无>"),
+        "  · 或让用户关掉不要的那个（先保存；本项目可用 close_editor {save:true}，但需用户同意）",
         "  · 关掉后重新调用本工具",
     ]
     return "\n".join(lines)
+
+
+def _format_slot_missing(live):
+    available = live.available_slots()
+    return (
+        "未找到 slot %r 对应的编辑器实例；当前存活实例的 slot: %s。\n"
+        "可用 --slot <slot> 或 AGENT_BRIDGE_SLOT=<slot> 指定目标实例。"
+        % (live.missing_slot, ", ".join(slot or "<none>" for slot in available) or "<无>")
+    )
 
 
 def _editor_block_notice(router):
@@ -1653,6 +2120,8 @@ def handle_tool_call(name, arguments, router):
     # status / editor_state 例外：它们本身就是诊断入口，要能把冲突如实报出来。
     if name not in ("status", "editor_state"):
         router.live.resolve()
+        if router.live.missing_slot:
+            raise BridgeError(_format_slot_missing(router.live))
         if router.live.conflict:
             raise BridgeError(_format_instance_conflict(router.live))
 
@@ -1668,6 +2137,21 @@ def handle_tool_call(name, arguments, router):
         _assert_target_identity(router, name)
 
     payload = {key: value for key, value in arguments.items() if key != "backend"}
+
+    if name in LIVE_ONLY_TOOLS:
+        if force == "offline":
+            raise BridgeError(
+                "工具 %s 需要 live GUI 编辑器，不能用 offline commandlet 执行。" % name
+            )
+        if not router.live.probe():
+            raise BridgeError(
+                "工具 %s 需要正在运行的 GUI 编辑器，但当前 live 端点不可达"
+                "（编辑器没开、还在启动，或存在多实例冲突）。\n"
+                "请先启动/接管编辑器，确认 status 返回 backend=live 后重试。" % name
+            )
+        result = router.live.call(engine_tool, payload)
+        result.setdefault("backend", "live")
+        return format_result(result)
 
     # 编译：编辑器开着走 Live Coding（引擎内工具），关着走 Build.bat（本地进程）。
     # 不能交给 Router 的 auto 逻辑——那会拿"离线后端"去跑 hot_reload，
@@ -1738,6 +2222,18 @@ def handle_tool_call(name, arguments, router):
         return format_result(result)
 
     if name == "editor_state":
+        router.live.resolve()
+        if router.live.missing_slot:
+            return format_result({
+                "ok": False,
+                "backend": "conflict",
+                "error": _format_slot_missing(router.live),
+                "data": {
+                    "requestedSlot": router.live.missing_slot,
+                    "availableSlots": router.live.available_slots(),
+                },
+                "logs": [],
+            })
         # 多实例时"未保存多少"没有唯一答案——每个实例的 dirty 集合不同。
         # 报冲突比报任何一个实例的状态都更准确。
         if router.live.conflict:
@@ -1772,6 +2268,18 @@ def handle_tool_call(name, arguments, router):
         return format_result(result)
 
     if name == "status":
+        router.live.resolve()
+        if router.live.missing_slot:
+            return format_result({
+                "ok": False,
+                "backend": "conflict",
+                "error": _format_slot_missing(router.live),
+                "data": {
+                    "requestedSlot": router.live.missing_slot,
+                    "availableSlots": router.live.available_slots(),
+                },
+                "logs": [],
+            })
         # 冲突是独立状态，不能混进"离线"里——那会让人以为编辑器没开
         if router.live.conflict:
             return format_result({
@@ -1811,14 +2319,20 @@ def handle_tool_call(name, arguments, router):
         # 实例信息：agent 需要知道"连的是哪个进程"，而不只是"连上了"
         live = router.live
         data["endpoint"] = live.base
-        if live.instances:
-            picked = live.instances[0]
+        picked = live.selected
+        if picked:
             data["instance"] = {
                 "pid": picked.get("pid"),
                 "port": picked.get("port"),
+                "slot": picked.get("slot") or "",
                 "projectPath": picked.get("projectPath"),
                 "heartbeatUtc": picked.get("heartbeatUtc"),
             }
+        if live.instances:
+            data["instances"] = [
+                {"pid": item.get("pid"), "port": item.get("port"), "slot": item.get("slot") or ""}
+                for item in live.instances
+            ]
         if live.stale:
             # 崩溃残留：直接告诉 agent，不要让它自己去翻目录
             data["staleInstances"] = [
@@ -2026,14 +2540,27 @@ def print_config(config):
                 "args": args,
                 "env": {
                     "AGENT_BRIDGE_ENABLE_PYTHON": "1" if config.enable_python else "0",
+                    **({"AGENT_BRIDGE_SLOT": config.slot} if config.slot else {}),
                 },
             }
         }
     }
     return json.dumps(snippet, ensure_ascii=False, indent=2)
 
+def _parse_slot_arg(argv):
+    for index, arg in enumerate(argv):
+        if arg == "--slot" and index + 1 < len(argv):
+            return argv[index + 1].strip()
+        if arg.startswith("--slot="):
+            return arg.split("=", 1)[1].strip()
+    return ""
+
+
 def main():
     config = Config()
+    cli_slot = _parse_slot_arg(sys.argv[1:])
+    if cli_slot:
+        config.slot = cli_slot
     router = Router(config)
 
     if "--version" in sys.argv:

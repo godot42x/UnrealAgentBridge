@@ -1,0 +1,1922 @@
+{
+  "schema": "flowwright.actions/v1",
+  "registry_version": "flowwright-unreal-ue",
+  "actions": [
+    {
+      "name": "ue.automation.run",
+      "args": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "filter"
+        ],
+        "properties": {
+          "filter": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "pattern": "^[A-Za-z0-9_.\\-*?]+$"
+          },
+          "timeout_s": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 3600
+          },
+          "executable": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "effects": [
+        "read",
+        "external"
+      ],
+      "danger": "guarded",
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok",
+          "filter",
+          "exit_code",
+          "automation_exit_code",
+          "tests_found",
+          "tests_ran",
+          "tests_passed",
+          "tests_failed",
+          "all_passed",
+          "timed_out",
+          "duration_s",
+          "tests",
+          "command",
+          "log_path",
+          "result_path",
+          "errors",
+          "artifacts"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "filter": {
+            "type": "string"
+          },
+          "exit_code": {
+            "type": "integer"
+          },
+          "automation_exit_code": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "tests_found": {
+            "type": "integer"
+          },
+          "tests_ran": {
+            "type": "integer"
+          },
+          "tests_passed": {
+            "type": "integer"
+          },
+          "tests_failed": {
+            "type": "integer"
+          },
+          "all_passed": {
+            "type": "boolean"
+          },
+          "timed_out": {
+            "type": "boolean"
+          },
+          "duration_s": {
+            "type": "number"
+          },
+          "tests": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name",
+                "path",
+                "result",
+                "passed"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "result": {
+                  "type": "string"
+                },
+                "passed": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "command": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "log_path": {
+            "type": "string"
+          },
+          "result_path": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "artifacts": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "providers": [
+        "unreal"
+      ],
+      "description": {
+        "zh-CN": "以无头自动化命令运行匹配的 UE Automation 测试并返回结果。",
+        "en": "Run matching UE Automation tests through the headless command and return results."
+      }
+    },
+    {
+      "name": "ue.editor.live_state",
+      "args": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "effects": [
+        "read",
+        "external"
+      ],
+      "danger": "none",
+      "result": {
+        "type": "object",
+        "required": [
+          "ok",
+          "backend"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          }
+        }
+      },
+      "providers": [
+        "unreal"
+      ],
+      "idempotent": true,
+      "description": {
+        "zh-CN": "通过 live 端点读取编辑器当前状态。",
+        "en": "Read current editor state through the live endpoint."
+      }
+    },
+    {
+      "name": "ue.editor.open_map",
+      "args": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "map"
+        ],
+        "properties": {
+          "map": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "effects": [
+        "mutate",
+        "external"
+      ],
+      "danger": "guarded",
+      "result": {
+        "type": "object",
+        "required": [
+          "ok",
+          "backend"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "map": {
+            "type": "string"
+          },
+          "world": {
+            "type": "string"
+          },
+          "loaded": {
+            "type": "boolean"
+          },
+          "alreadyLoaded": {
+            "type": "boolean"
+          }
+        }
+      },
+      "providers": [
+        "unreal"
+      ],
+      "description": {
+        "zh-CN": "在编辑器中打开指定关卡/地图（长包路径）。",
+        "en": "Open a level/map in the editor (long package path)."
+      }
+    },
+    {
+      "name": "ue.editor.open_startup_map",
+      "args": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "map": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "effects": [
+        "mutate",
+        "external"
+      ],
+      "danger": "guarded",
+      "result": {
+        "type": "object",
+        "required": [
+          "ok",
+          "backend"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "map": {
+            "type": "string"
+          },
+          "world": {
+            "type": "string"
+          },
+          "loaded": {
+            "type": "boolean"
+          },
+          "alreadyLoaded": {
+            "type": "boolean"
+          },
+          "source": {
+            "type": "string"
+          },
+          "configuredMap": {
+            "type": "string"
+          }
+        }
+      },
+      "providers": [
+        "unreal"
+      ],
+      "description": {
+        "zh-CN": "打开项目启动地图（读 Config/DefaultEngine.ini 的 EditorStartupMap）。",
+        "en": "Open the project startup map from Config/DefaultEngine.ini EditorStartupMap."
+      }
+    },
+    {
+      "name": "ue.editor.state",
+      "args": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "effects": [
+        "read",
+        "external"
+      ],
+      "danger": "none",
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok",
+          "is_error",
+          "backend",
+          "project",
+          "summary",
+          "text",
+          "server_name",
+          "server_version",
+          "protocol_version"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "is_error": {
+            "type": "boolean"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "object"
+          },
+          "text": {
+            "type": "string"
+          },
+          "server_name": {
+            "type": "string"
+          },
+          "server_version": {
+            "type": "string"
+          },
+          "protocol_version": {
+            "type": "string"
+          }
+        }
+      },
+      "providers": [
+        "unreal"
+      ],
+      "idempotent": true,
+      "description": {
+        "zh-CN": "读取编辑器状态（打开的地图、PIE、资源改动与改动日志摘要）。",
+        "en": "Read editor state (open map, PIE, dirty assets and change-journal summary)."
+      }
+    },
+    {
+      "name": "ue.editor.status",
+      "args": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "effects": [
+        "read",
+        "external"
+      ],
+      "danger": "none",
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok",
+          "is_error",
+          "backend",
+          "project",
+          "summary",
+          "text",
+          "server_name",
+          "server_version",
+          "protocol_version"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "is_error": {
+            "type": "boolean"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "object"
+          },
+          "text": {
+            "type": "string"
+          },
+          "server_name": {
+            "type": "string"
+          },
+          "server_version": {
+            "type": "string"
+          },
+          "protocol_version": {
+            "type": "string"
+          }
+        }
+      },
+      "providers": [
+        "unreal"
+      ],
+      "idempotent": true,
+      "description": {
+        "zh-CN": "检查 Unreal bridge 在线状态、端口与可用工具。",
+        "en": "Check Unreal bridge liveness, endpoint and available tools."
+      }
+    },
+    {
+      "name": "ue.evidence.capture",
+      "args": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+          },
+          "role": {
+            "type": "string",
+            "minLength": 1
+          },
+          "label": {
+            "type": "string"
+          },
+          "state": {
+            "type": "object"
+          },
+          "include_state": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "w": {
+            "type": "number"
+          },
+          "h": {
+            "type": "number"
+          }
+        }
+      },
+      "effects": [
+        "read",
+        "external"
+      ],
+      "danger": "none",
+      "result": {
+        "type": "object",
+        "required": [
+          "ok",
+          "backend"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "context": {
+            "type": "string"
+          },
+          "pointer": {
+            "type": "string"
+          },
+          "sessionProject": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "width": {
+            "type": "number"
+          },
+          "height": {
+            "type": "number"
+          },
+          "pieRunning": {
+            "type": "boolean"
+          },
+          "screenshot": {
+            "type": "object"
+          },
+          "statePath": {
+            "type": "string"
+          },
+          "state": {
+            "type": "object"
+          },
+          "pieState": {},
+          "artifacts": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "providers": [
+        "unreal"
+      ],
+      "description": {
+        "zh-CN": "一次性采集阶段截图、PIE 状态与自定义 state 作为阶段证据。",
+        "en": "Capture a stage screenshot, PIE state and custom state together as stage evidence."
+      }
+    },
+    {
+      "name": "ue.pie.actors",
+      "args": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "class": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          },
+          "near": {},
+          "radius": {
+            "type": "number",
+            "minimum": 0
+          },
+          "props": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2000
+          }
+        }
+      },
+      "effects": [
+        "read",
+        "external"
+      ],
+      "danger": "none",
+      "result": {
+        "type": "object",
+        "required": [
+          "ok",
+          "backend"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "actors": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "providers": [
+        "unreal"
+      ],
+      "idempotent": true,
+      "description": {
+        "zh-CN": "按类名/条件查询 PIE 中 Actor 及其属性。",
+        "en": "Query PIE actors and their properties by class name or filter."
+      }
+    },
+    {
+      "name": "ue.pie.components",
+      "args": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "actor": {
+            "type": "string",
+            "minLength": 1
+          },
+          "player": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "props": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8
+          }
+        }
+      },
+      "effects": [
+        "read",
+        "external"
+      ],
+      "danger": "none",
+      "result": {
+        "type": "object",
+        "required": [
+          "ok",
+          "backend"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "actor": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "components": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "depth": {
+            "type": "integer"
+          }
+        }
+      },
+      "providers": [
+        "unreal"
+      ],
+      "idempotent": true,
+      "description": {
+        "zh-CN": "读取 Actor 组件的层级与属性。",
+        "en": "Read the component hierarchy and properties of an actor."
+      }
+    },
+    {
+      "name": "ue.pie.exec",
+      "args": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "cmd"
+        ],
+        "properties": {
+          "cmd": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "effects": [
+        "mutate",
+        "external"
+      ],
+      "danger": "guarded",
+      "result": {
+        "type": "object",
+        "required": [
+          "ok",
+          "backend"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "cmd": {
+            "type": "string"
+          },
+          "handled": {
+            "type": "boolean"
+          },
+          "output": {
+            "type": "string"
+          }
+        }
+      },
+      "providers": [
+        "unreal"
+      ],
+      "description": {
+        "zh-CN": "在 PIE 中执行 Python/控制台命令。",
+        "en": "Run a Python or console command in PIE."
+      }
+    },
+    {
+      "name": "ue.pie.input",
+      "args": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "minLength": 1
+          },
+          "key": {
+            "type": "string"
+          },
+          "duration_ms": {
+            "type": "number"
+          },
+          "target": {},
+          "actor": {
+            "type": "string"
+          },
+          "yaw": {
+            "type": "number"
+          },
+          "pitch": {
+            "type": "number"
+          },
+          "location": {},
+          "rotation": {},
+          "player": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "effects": [
+        "mutate",
+        "external"
+      ],
+      "danger": "guarded",
+      "result": {
+        "type": "object",
+        "required": [
+          "ok",
+          "backend"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          }
+        }
+      },
+      "providers": [
+        "unreal"
+      ],
+      "description": {
+        "zh-CN": "向 PIE 注入一次输入动作（按键、轴向或鼠标）。",
+        "en": "Inject one input action into PIE (key, axis or mouse)."
+      }
+    },
+    {
+      "name": "ue.pie.input_bindings",
+      "args": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "context": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "effects": [
+        "read",
+        "external"
+      ],
+      "danger": "none",
+      "result": {
+        "type": "object",
+        "required": [
+          "ok",
+          "backend"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "controller": {
+            "type": "string"
+          },
+          "contextCount": {
+            "type": "integer"
+          },
+          "mappingCount": {
+            "type": "integer"
+          },
+          "contexts": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "mappings": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "assetContext": {
+            "type": "string"
+          },
+          "assetMappingCount": {
+            "type": "integer"
+          },
+          "assetMappings": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "providers": [
+        "unreal"
+      ],
+      "idempotent": true,
+      "description": {
+        "zh-CN": "读取 PIE 当前输入绑定映射。",
+        "en": "Read the active PIE input binding map."
+      }
+    },
+    {
+      "name": "ue.pie.look_at",
+      "args": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "target": {},
+          "wait_s": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 120
+          },
+          "poll_ms": {
+            "type": "number",
+            "minimum": 50,
+            "maximum": 2000
+          },
+          "tolerance_deg": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 30
+          },
+          "player": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "verify_channel": {
+            "type": "string",
+            "enum": [
+              "camera",
+              "interaction",
+              "pawn",
+              "physicsbody",
+              "visibility",
+              "weapon",
+              "weapon_capsule",
+              "worlddynamic",
+              "worldstatic"
+            ]
+          },
+          "verify_profile": {
+            "type": "string",
+            "minLength": 1
+          },
+          "verify_actor": {
+            "type": "string",
+            "minLength": 1
+          },
+          "verify_scan_range_cm": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          }
+        }
+      },
+      "effects": [
+        "mutate",
+        "external"
+      ],
+      "danger": "guarded",
+      "result": {
+        "type": "object",
+        "required": [
+          "ok",
+          "backend"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "converged": {
+            "type": "boolean"
+          },
+          "verified": {
+            "type": "boolean"
+          },
+          "aimErrorDeg": {
+            "type": "number"
+          },
+          "desiredRotation": {
+            "type": "object"
+          },
+          "controlRotation": {
+            "type": "object"
+          },
+          "targetLocation": {},
+          "targetActor": {},
+          "solver": {},
+          "solverResidualCm": {},
+          "attempts": {
+            "type": "integer"
+          },
+          "waited_s": {
+            "type": "number"
+          },
+          "verificationChannel": {
+            "type": "string"
+          },
+          "verificationProfile": {
+            "type": "string"
+          },
+          "verificationActor": {
+            "type": "string"
+          },
+          "scanRangeCheck": {
+            "type": "object"
+          },
+          "trace": {
+            "type": "object"
+          }
+        }
+      },
+      "providers": [
+        "unreal"
+      ],
+      "description": {
+        "zh-CN": "让玩家控制器转向指定目标点并返回朝向结果。",
+        "en": "Turn the player controller toward a target point and return the look result."
+      }
+    },
+    {
+      "name": "ue.pie.move_to",
+      "args": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "tolerance_cm",
+          "speed_cm_s",
+          "key"
+        ],
+        "properties": {
+          "actor": {
+            "type": "string",
+            "minLength": 1
+          },
+          "target": {},
+          "tolerance_cm": {
+            "type": "number",
+            "minimum": 5,
+            "maximum": 300
+          },
+          "wait_s": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 120
+          },
+          "poll_ms": {
+            "type": "number",
+            "minimum": 30,
+            "maximum": 1000
+          },
+          "speed_cm_s": {
+            "type": "number",
+            "minimum": 50,
+            "maximum": 1500
+          },
+          "player": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "effects": [
+        "mutate",
+        "external"
+      ],
+      "danger": "guarded",
+      "result": {
+        "type": "object",
+        "required": [
+          "ok",
+          "backend"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "reached": {
+            "type": "boolean"
+          },
+          "distanceRemainingCm": {
+            "type": "number"
+          },
+          "travelCm": {
+            "type": "number"
+          },
+          "target": {
+            "type": "object"
+          },
+          "startLocation": {
+            "type": "object"
+          },
+          "location": {
+            "type": "object"
+          },
+          "moveKey": {
+            "type": "string"
+          },
+          "pulses": {
+            "type": "integer"
+          },
+          "rotations": {
+            "type": "integer"
+          },
+          "continuousWalkUsed": {
+            "type": "boolean"
+          },
+          "continuousPhases": {
+            "type": "integer"
+          },
+          "continuousSeconds": {
+            "type": "number"
+          },
+          "continuousDistanceCm": {
+            "type": "number"
+          },
+          "stopAheadCm": {
+            "type": "number"
+          },
+          "waited_s": {
+            "type": "number"
+          }
+        }
+      },
+      "providers": [
+        "unreal"
+      ],
+      "description": {
+        "zh-CN": "驱动玩家角色移动到目标点并返回移动结果。",
+        "en": "Drive the player character to a target point and return the movement result."
+      }
+    },
+    {
+      "name": "ue.pie.object",
+      "args": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "actor"
+        ],
+        "properties": {
+          "actor": {
+            "type": "string",
+            "minLength": 1
+          },
+          "props": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "effects": [
+        "read",
+        "external"
+      ],
+      "danger": "none",
+      "result": {
+        "type": "object",
+        "required": [
+          "ok",
+          "backend"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          }
+        }
+      },
+      "providers": [
+        "unreal"
+      ],
+      "idempotent": true,
+      "description": {
+        "zh-CN": "读取 PIE 对象指定 UPROPERTY 属性。",
+        "en": "Read selected UPROPERTY values from a PIE object."
+      }
+    },
+    {
+      "name": "ue.pie.reflect",
+      "args": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "objectPath": {
+            "type": "string",
+            "minLength": 1
+          },
+          "actor": {
+            "type": "string",
+            "minLength": 1
+          },
+          "subsystem": {
+            "type": "string",
+            "minLength": 1
+          },
+          "property": {
+            "type": "string",
+            "minLength": 1
+          },
+          "props": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8
+          }
+        }
+      },
+      "effects": [
+        "read",
+        "external"
+      ],
+      "danger": "none",
+      "result": {
+        "type": "object",
+        "required": [
+          "ok",
+          "backend"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "found": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "class": {
+            "type": "string"
+          },
+          "classPath": {
+            "type": "string"
+          },
+          "depth": {
+            "type": "integer"
+          },
+          "properties": {
+            "type": "object"
+          },
+          "missingProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "providers": [
+        "unreal"
+      ],
+      "idempotent": true,
+      "description": {
+        "zh-CN": "按对象路径、Actor 或子系统做反射属性查询。",
+        "en": "Reflect properties by object path, actor or subsystem."
+      }
+    },
+    {
+      "name": "ue.pie.screenshot",
+      "args": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "w": {
+            "type": "number"
+          },
+          "h": {
+            "type": "number"
+          },
+          "role": {
+            "type": "string",
+            "minLength": 1
+          },
+          "label": {
+            "type": "string"
+          }
+        }
+      },
+      "effects": [
+        "read",
+        "external"
+      ],
+      "danger": "none",
+      "result": {
+        "type": "object",
+        "required": [
+          "ok",
+          "backend"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "width": {
+            "type": "number"
+          },
+          "height": {
+            "type": "number"
+          },
+          "pieRunning": {
+            "type": "boolean"
+          },
+          "artifact": {
+            "type": "object"
+          }
+        }
+      },
+      "providers": [
+        "unreal"
+      ],
+      "description": {
+        "zh-CN": "在 PIE 中截图并登记为 run artifact。",
+        "en": "Capture a PIE screenshot and register it as a run artifact."
+      }
+    },
+    {
+      "name": "ue.pie.start",
+      "args": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "map": {
+            "type": "string",
+            "minLength": 1
+          },
+          "start_location": {},
+          "start_rotation": {},
+          "wait_s": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 900
+          },
+          "poll_ms": {
+            "type": "number",
+            "minimum": 50,
+            "maximum": 10000
+          },
+          "reuse": {
+            "type": "boolean"
+          }
+        }
+      },
+      "effects": [
+        "mutate",
+        "external"
+      ],
+      "danger": "guarded",
+      "result": {
+        "type": "object",
+        "required": [
+          "ok",
+          "backend"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "editorOpen": {
+            "type": "boolean"
+          },
+          "pieRunning": {
+            "type": "boolean"
+          },
+          "pieActive": {
+            "type": "boolean"
+          },
+          "pieQueued": {
+            "type": "boolean"
+          },
+          "simulating": {
+            "type": "boolean"
+          },
+          "worldReady": {
+            "type": "boolean"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "editor": {
+            "type": "object"
+          },
+          "map": {
+            "type": "string"
+          },
+          "package": {
+            "type": "string"
+          },
+          "world": {
+            "type": "string"
+          },
+          "netMode": {
+            "type": "string"
+          },
+          "timeSeconds": {
+            "type": "number"
+          },
+          "realTimeSeconds": {
+            "type": "number"
+          },
+          "gameMode": {
+            "type": "string"
+          },
+          "gameModeClass": {
+            "type": "string"
+          },
+          "gameState": {
+            "type": "string"
+          },
+          "players": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "requested": {
+            "type": "boolean"
+          },
+          "reused": {
+            "type": "boolean"
+          },
+          "waited_s": {
+            "type": "number"
+          }
+        }
+      },
+      "providers": [
+        "unreal"
+      ],
+      "description": {
+        "zh-CN": "启动 PIE 并等待进入可控制状态。",
+        "en": "Start PIE and wait until it becomes controllable."
+      }
+    },
+    {
+      "name": "ue.pie.state",
+      "args": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "effects": [
+        "read",
+        "external"
+      ],
+      "danger": "none",
+      "result": {
+        "type": "object",
+        "required": [
+          "ok",
+          "backend"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "editorOpen": {
+            "type": "boolean"
+          },
+          "pieRunning": {
+            "type": "boolean"
+          },
+          "pieActive": {
+            "type": "boolean"
+          },
+          "pieQueued": {
+            "type": "boolean"
+          },
+          "simulating": {
+            "type": "boolean"
+          },
+          "worldReady": {
+            "type": "boolean"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "editor": {
+            "type": "object"
+          },
+          "map": {
+            "type": "string"
+          },
+          "package": {
+            "type": "string"
+          },
+          "world": {
+            "type": "string"
+          },
+          "netMode": {
+            "type": "string"
+          },
+          "timeSeconds": {
+            "type": "number"
+          },
+          "realTimeSeconds": {
+            "type": "number"
+          },
+          "gameMode": {
+            "type": "string"
+          },
+          "gameModeClass": {
+            "type": "string"
+          },
+          "gameState": {
+            "type": "string"
+          },
+          "players": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "providers": [
+        "unreal"
+      ],
+      "idempotent": true,
+      "description": {
+        "zh-CN": "读取 PIE 运行状态（是否运行、地图、玩家与控制器列表）。",
+        "en": "Read PIE runtime state (running flag, map, players and controllers)."
+      }
+    },
+    {
+      "name": "ue.pie.stop",
+      "args": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "wait_s": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 300
+          },
+          "poll_ms": {
+            "type": "number",
+            "minimum": 50,
+            "maximum": 5000
+          }
+        }
+      },
+      "effects": [
+        "mutate",
+        "external"
+      ],
+      "danger": "guarded",
+      "result": {
+        "type": "object",
+        "required": [
+          "ok",
+          "backend"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "editorOpen": {
+            "type": "boolean"
+          },
+          "pieRunning": {
+            "type": "boolean"
+          },
+          "pieActive": {
+            "type": "boolean"
+          },
+          "pieQueued": {
+            "type": "boolean"
+          },
+          "simulating": {
+            "type": "boolean"
+          },
+          "worldReady": {
+            "type": "boolean"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "editor": {
+            "type": "object"
+          },
+          "map": {
+            "type": "string"
+          },
+          "package": {
+            "type": "string"
+          },
+          "world": {
+            "type": "string"
+          },
+          "netMode": {
+            "type": "string"
+          },
+          "timeSeconds": {
+            "type": "number"
+          },
+          "realTimeSeconds": {
+            "type": "number"
+          },
+          "gameMode": {
+            "type": "string"
+          },
+          "gameModeClass": {
+            "type": "string"
+          },
+          "gameState": {
+            "type": "string"
+          },
+          "players": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "stopped": {
+            "type": "boolean"
+          },
+          "waited_s": {
+            "type": "number"
+          }
+        }
+      },
+      "providers": [
+        "unreal"
+      ],
+      "description": {
+        "zh-CN": "停止当前 PIE 会话。",
+        "en": "Stop the current PIE session."
+      }
+    },
+    {
+      "name": "ue.pie.trace",
+      "args": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "start": {},
+          "rotation": {},
+          "end": {},
+          "direction": {},
+          "distance": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "profile": {
+            "type": "string",
+            "minLength": 1
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "weapon",
+              "weapon_capsule",
+              "interaction",
+              "visibility",
+              "camera",
+              "worldstatic",
+              "worlddynamic",
+              "pawn",
+              "physicsbody"
+            ]
+          },
+          "ignore_pawn": {
+            "type": "boolean"
+          },
+          "ignore_actors": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "player": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "effects": [
+        "read",
+        "external"
+      ],
+      "danger": "none",
+      "result": {
+        "type": "object",
+        "required": [
+          "ok",
+          "backend"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "traceStart": {
+            "type": "object"
+          },
+          "traceEnd": {
+            "type": "object"
+          },
+          "channel": {
+            "type": "string"
+          },
+          "profile": {
+            "type": "string"
+          },
+          "fromCamera": {
+            "type": "boolean"
+          },
+          "ignoredActorCount": {
+            "type": "integer"
+          },
+          "blockingHit": {
+            "type": "boolean"
+          },
+          "anyHit": {
+            "type": "boolean"
+          },
+          "overlapHit": {
+            "type": "boolean"
+          },
+          "hitCount": {
+            "type": "integer"
+          },
+          "traceDistanceCm": {
+            "type": "number"
+          },
+          "actorId": {
+            "type": "string"
+          },
+          "actorName": {
+            "type": "string"
+          },
+          "actorClass": {
+            "type": "string"
+          },
+          "actorClassPath": {
+            "type": "string"
+          },
+          "componentName": {
+            "type": "string"
+          },
+          "componentClass": {
+            "type": "string"
+          },
+          "impactPoint": {
+            "type": "object"
+          },
+          "impactNormal": {
+            "type": "object"
+          },
+          "distanceCm": {
+            "type": "number"
+          }
+        }
+      },
+      "providers": [
+        "unreal"
+      ],
+      "idempotent": true,
+      "description": {
+        "zh-CN": "执行武器/视线等射线追踪并返回命中结果。",
+        "en": "Run a weapon or line-of-sight trace and return hit results."
+      }
+    },
+    {
+      "name": "ue.pie.wait",
+      "args": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "seconds"
+        ],
+        "properties": {
+          "seconds": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 120
+          }
+        }
+      },
+      "effects": [
+        "read"
+      ],
+      "danger": "none",
+      "result": {
+        "type": "object",
+        "required": [
+          "ok",
+          "backend"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "waited_s": {
+            "type": "number"
+          }
+        }
+      },
+      "providers": [
+        "unreal"
+      ],
+      "description": {
+        "zh-CN": "等待指定秒数（受 Flow deadline/cancel 约束）。",
+        "en": "Wait for a number of seconds subject to Flow deadline/cancel."
+      }
+    }
+  ]
+}

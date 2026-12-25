@@ -24,7 +24,7 @@
  * 蓝图的 native 祖先落在 ① 的闭包里，就算派生。
  *
  * 相比 Rider 后端（自己解析 .uasset 的 UE4AssetsCache）我们多覆盖一种情况：
- * **蓝图挂在 C++ 中间子类下**（如 BP → GTMyWidget : UUserWidget → UUserWidget）。
+ * **蓝图挂在 C++ 中间子类下**（如 BP → MyWidget : UUserWidget → UUserWidget）。
  * Rider 的资产缓存没有 C++ 类层级 API，查不到这种；我们用 native 派生闭包可以查到。
  */
 
