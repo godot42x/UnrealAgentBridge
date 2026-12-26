@@ -785,11 +785,17 @@ UMG 的布局有一半不在代码里：锚点、槽位对齐、内边距、行�
 
 - **全屏 overlay**：调用 `slate_input` / `pie_input` 等键鼠注入工具时自动唤醒（无需 Flow Action）；
   `overlay_state` 查询可见/指针/按键 tips/屏幕矩形/超时，`overlay_configure` 配置
-  `{enabled, inactivity_seconds}`。overlay 是覆盖整个虚拟桌面的置顶透明窗口：`SetAcceptsInput(false)`
-  （点击穿透）、`ActivationPolicy::Never`（不抢焦点）、多屏/DPI 变化自动对齐；无输入超时、`pie_stop`、
-  关闭或禁用时隐藏。显示 "AGENT CONTROLLING"、指针/准星、点击/鼠标键涟漪、按键 tips 与长按进度。
+  `{enabled, inactivity_seconds}`。overlay 是原生 Win32 分层弹窗（`WS_EX_LAYERED | WS_EX_TRANSPARENT |
+  WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`，`UpdateLayeredWindow` + GDI+ 逐像素 alpha），
+  覆盖整个虚拟桌面：只有 HUD 笔画（"AGENT CONTROLLING" banner、指针/准星、点击/鼠标键涟漪、按键 tips
+  与长按进度）有像素，其余区域全透明、点击穿透、不抢焦点；多屏/DPI 变化自动对齐工作区；无输入超时、
+  `pie_stop`、关闭或禁用时隐藏。
+  **不要换回 Slate `SWindow` + `EWindowTransparency::PerPixel`**：本引擎里该路径没启用
+  （`SlateApplication.cpp` 硬编码 `bEnablePerPixelTransparency = false`），PerPixel 窗口会清成不透明黑底，
+  且 `SWindow` 对无 OS 边框的 Normal 窗口还会铺一整张 `FCoreStyle` 深色背景/边框图 —— 实机表现就是整屏
+  不透明盖住桌面（2026-12-26 实测复现并改掉）。
   截图默认不含 overlay；`pie_screenshot` / `slate_screenshot` 传 `include_overlay: true` 才把当前
-  overlay 视觉合成进 PNG（主动截图目标会跳过 overlay 顶层窗口，避免把 overlay 当成编辑器窗口）。
+  overlay 视觉软件合成进 PNG（`CompositeIntoPixels`，与屏幕上的分层窗口无关）。
 - **改动日志**：`change_journal_begin`（记录当前 dirty 包基线）、`change_journal_report`、
   `change_journal_end`、`change_journal_discard_test_changes`。报告区分
   `preExistingDirty`（用户既有）、`testDirty`（测试产生）、`modifiedPreExisting`（基线已脏且会话内

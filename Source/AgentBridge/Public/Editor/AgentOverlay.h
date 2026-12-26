@@ -3,13 +3,13 @@
 #include "CoreMinimal.h"
 #include "Dom/JsonObject.h"
 
-class SWindow;
-
 /**
- * Full-screen AgentBridge overlay shown above the whole editor while an agent injects
+ * Full-desktop AgentBridge overlay shown above everything while an agent injects
  * keyboard/mouse input. It activates automatically from input injection tools; no Flow
- * action is required. It is click-through, focus-neutral, topmost, spans the virtual
- * desktop and draws an "Agent controlling" indicator plus cursor/click/key feedback.
+ * action is required. On Windows it is a native layered popup window (WS_EX_LAYERED +
+ * UpdateLayeredWindow, per-pixel alpha): it is click-through, focus-neutral, topmost,
+ * spans the virtual desktop, and paints only its HUD (indicator, ripples, pointer, key
+ * tips) so the desktop behind stays visible. It is not a Slate window.
  */
 namespace AgentOverlay
 {
@@ -39,9 +39,6 @@ namespace AgentOverlay
 
 	/** Composite currently visible overlay visuals into an offscreen screenshot pixel buffer. */
 	void CompositeIntoPixels(TArray<FColor>& Pixels, FIntPoint Size, const FIntRect& ScreenRect);
-
-	/** True when the given top-level window is the overlay window itself. */
-	bool IsOverlayWindow(const TSharedPtr<SWindow>& Window);
 
 	/** Hide/destroy overlay resources on module shutdown. */
 	void Shutdown();

@@ -94,12 +94,12 @@ namespace AgentEditorUi
 			return EKeys::LeftMouseButton;
 		}
 
-		/** 当前激活窗口；如果激活的是 AgentBridge overlay（无输入窗口），退回到最后创建的可见非 overlay 窗口。 */
-		TSharedPtr<SWindow> ActiveNonOverlayWindow()
+		/** 当前激活窗口；没有激活窗口时退回到面积最大的可见顶层窗口。 */
+		TSharedPtr<SWindow> ActiveOrLargestWindow()
 		{
 			FSlateApplication& Slate = FSlateApplication::Get();
 			TSharedPtr<SWindow> Active = Slate.GetActiveTopLevelWindow();
-			if (Active.IsValid() && !AgentOverlay::IsOverlayWindow(Active))
+			if (Active.IsValid())
 			{
 				return Active;
 			}
@@ -109,14 +109,13 @@ namespace AgentEditorUi
 			for (const TSharedRef<SWindow>& CandidateRef : Windows)
 			{
 				TSharedPtr<SWindow> Window = CandidateRef;
-				if (!Window.IsValid() || !Window->IsVisible() || AgentOverlay::IsOverlayWindow(Window))
+				if (!Window.IsValid() || !Window->IsVisible())
 				{
 					continue;
 				}
 				const FVector2D Size = Window->GetSizeInScreen();
 				const double Area = FMath::Max(0.0, Size.X) * FMath::Max(0.0, Size.Y);
-				// Prefer the largest visible non-overlay window (the editor main frame)
-				// when the overlay was the last active top-level window.
+				// Prefer the largest visible window (the editor main frame).
 				if (Area > BestArea)
 				{
 					Best = Window;
@@ -131,7 +130,7 @@ namespace AgentEditorUi
 		{
 			if (TitleContains.IsEmpty())
 			{
-				return ActiveNonOverlayWindow();
+				return ActiveOrLargestWindow();
 			}
 			// 从后往前找：越晚创建越靠上，同名时命中用户当前看到的那个
 			const TArray<TSharedRef<SWindow>> Windows = FSlateApplication::Get().GetTopLevelWindows();
@@ -681,7 +680,7 @@ namespace AgentEditorUi
 		}
 		else
 		{
-			Target = ActiveNonOverlayWindow();
+			Target = ActiveOrLargestWindow();
 			if (!Target.IsValid())
 			{
 				OutError = TEXT("没有激活的顶层窗口（编辑器可能已最小化）");

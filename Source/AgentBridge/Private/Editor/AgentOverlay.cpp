@@ -1,5 +1,6 @@
 #include "Editor/AgentOverlay.h"
 
+#include "Containers/StringConv.h"
 #include "Containers/Ticker.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
@@ -7,13 +8,13 @@
 #include "GenericPlatform/GenericApplication.h"
 #include "HAL/PlatformTime.h"
 #include "Layout/Geometry.h"
-#include "Rendering/DrawElements.h"
-#include "Styling/CoreStyle.h"
-#include "Styling/SlateBrush.h"
-#include "Widgets/SOverlay.h"
-#include "Widgets/SLeafWidget.h"
 #include "Widgets/SViewport.h"
-#include "Widgets/SWindow.h"
+
+#if PLATFORM_WINDOWS
+#include "Windows/AllowWindowsPlatformTypes.h"
+#include <windows.h>
+#include "Windows/HideWindowsPlatformTypes.h"
+#endif
 
 DEFINE_LOG_CATEGORY_STATIC(LogAgentOverlay, Log, All);
 
@@ -50,12 +51,22 @@ namespace AgentOverlay
 			double InactivitySeconds = 6.0;
 			TArray<FRippleVisual> Ripples;
 			TMap<FString, FKeyVisual> Keys;
-			TSharedPtr<SWindow> Window;
-			TSharedPtr<SWidget> OverlayWidget;
 			FIntRect VirtualRect;
 			FIntRect PrimaryWorkRect;
 			double LastDisplayCheck = 0.0;
 			bool bTickerRegistered = false;
+			bool bNeedsRender = false;
+			double LastRenderTime = 0.0;
+#if PLATFORM_WINDOWS
+			HWND Hwnd = nullptr;
+			HDC MemDC = nullptr;
+			HBITMAP Dib = nullptr;
+			HGDIOBJ OldDib = nullptr;
+			void* DibBits = nullptr;
+			int32 DibWidth = 0;
+			int32 DibHeight = 0;
+			bool bClassRegistered = false;
+#endif
 		};
 
 		FOverlayState G;
@@ -73,10 +84,7 @@ namespace AgentOverlay
 
 		void InvalidateOverlay()
 		{
-			if (G.OverlayWidget.IsValid())
-			{
-				G.OverlayWidget->Invalidate(EInvalidateWidgetReason::Paint);
-			}
+			G.bNeedsRender = true;
 		}
 
 		void ReadDisplayMetrics(int32& OutLeft, int32& OutTop, int32& OutRight, int32& OutBottom,
@@ -143,101 +151,9 @@ namespace AgentOverlay
 			}
 		}
 
-		void UpdateDisplayRect(bool bForce)
+		FLinearColor WithAlpha(const FLinearColor& Color, float Alpha)
 		{
-			const double Now = NowSeconds();
-			if (!bForce && Now - G.LastDisplayCheck < 0.5)
-			{
-				return;
-			}
-			G.LastDisplayCheck = Now;
-			int32 Left = 0, Top = 0, Right = 0, Bottom = 0;
-			int32 WorkLeft = 0, WorkTop = 0, WorkRight = 0, WorkBottom = 0;
-			ReadDisplayMetrics(Left, Top, Right, Bottom, WorkLeft, WorkTop, WorkRight, WorkBottom);
-			const FIntRect NewVirtual(Left, Top, Right, Bottom);
-			const FIntRect NewWork(WorkLeft, WorkTop, WorkRight, WorkBottom);
-			if (NewVirtual != G.VirtualRect || NewWork != G.PrimaryWorkRect)
-			{
-				G.VirtualRect = NewVirtual;
-				G.PrimaryWorkRect = NewWork;
-				if (G.Window.IsValid())
-				{
-					G.Window->ReshapeWindow(FSlateRect(Left, Top, Right, Bottom));
-					InvalidateOverlay();
-				}
-			}
-		}
-
-		/** Draw a thin line in desktop screen coordinates. */
-		void PaintLine(FSlateWindowElementList& OutDrawElements, const FGeometry& Geometry, int32 Layer,
-		               const FVector2D& A, const FVector2D& B, const FLinearColor& Color, float ThicknessPx)
-		{
-			const float Scale = Geometry.Scale > 0.0f ? Geometry.Scale : 1.0f;
-			const FVector2D LA = Geometry.AbsoluteToLocal(A);
-			const FVector2D LB = Geometry.AbsoluteToLocal(B);
-			TArray<FVector2f> Points;
-			Points.Add(FVector2f(LA.X, LA.Y));
-			Points.Add(FVector2f(LB.X, LB.Y));
-			FSlateDrawElement::MakeLines(OutDrawElements, Layer, Geometry.ToPaintGeometry(), Points,
-				ESlateDrawEffect::None, Color, true, FMath::Max(1.0f, ThicknessPx / Scale));
-		}
-
-		void PaintCircle(FSlateWindowElementList& OutDrawElements, const FGeometry& Geometry, int32 Layer,
-		                 const FVector2D& Center, double RadiusPx, const FLinearColor& Color, float ThicknessPx)
-		{
-			if (RadiusPx <= 0.5)
-			{
-				return;
-			}
-			const float Scale = Geometry.Scale > 0.0f ? Geometry.Scale : 1.0f;
-			const FVector2D LCenter = Geometry.AbsoluteToLocal(Center);
-			const double LocalRadius = RadiusPx / Scale;
-			TArray<FVector2f> Points;
-			constexpr int32 Segments = 28;
-			Points.Reserve(Segments + 1);
-			for (int32 Index = 0; Index <= Segments; ++Index)
-			{
-				const double Angle = (2.0 * PI * Index) / Segments;
-				Points.Add(FVector2f(
-					LCenter.X + LocalRadius * FMath::Cos(Angle),
-					LCenter.Y + LocalRadius * FMath::Sin(Angle)));
-			}
-			FSlateDrawElement::MakeLines(OutDrawElements, Layer, Geometry.ToPaintGeometry(), Points,
-				ESlateDrawEffect::None, Color, true, FMath::Max(1.0f, ThicknessPx / Scale));
-		}
-
-		void PaintBox(FSlateWindowElementList& OutDrawElements, const FGeometry& Geometry, int32 Layer,
-		              double ScreenX, double ScreenY, double WidthPx, double HeightPx, const FLinearColor& Color)
-		{
-			if (WidthPx <= 0.5 || HeightPx <= 0.5)
-			{
-				return;
-			}
-			const float Scale = Geometry.Scale > 0.0f ? Geometry.Scale : 1.0f;
-			const FVector2D Local = Geometry.AbsoluteToLocal(FVector2D(ScreenX, ScreenY));
-			const FVector2f LocalSize(WidthPx / Scale, HeightPx / Scale);
-			const FPaintGeometry PaintGeometry = Geometry.ToPaintGeometry(
-				LocalSize, FSlateLayoutTransform(FVector2f(Local.X, Local.Y)));
-			const FSlateBrush* WhiteBrush = FCoreStyle::Get().GetBrush("WhiteBrush");
-			if (WhiteBrush != nullptr)
-			{
-				FSlateDrawElement::MakeBox(OutDrawElements, Layer, PaintGeometry, WhiteBrush,
-					ESlateDrawEffect::None, Color);
-			}
-		}
-
-		void PaintText(FSlateWindowElementList& OutDrawElements, const FGeometry& Geometry, int32 Layer,
-		               double ScreenX, double ScreenY, double WidthPx, double HeightPx,
-		               const FString& Text, float FontSizePx, const FLinearColor& Color)
-		{
-			const float Scale = Geometry.Scale > 0.0f ? Geometry.Scale : 1.0f;
-			const FVector2D Local = Geometry.AbsoluteToLocal(FVector2D(ScreenX, ScreenY));
-			const FVector2f LocalSize(WidthPx / Scale, HeightPx / Scale);
-			const FPaintGeometry PaintGeometry = Geometry.ToPaintGeometry(
-				LocalSize, FSlateLayoutTransform(FVector2f(Local.X, Local.Y)));
-			const FSlateFontInfo Font = FCoreStyle::GetDefaultFontStyle("Bold", FontSizePx / Scale);
-			FSlateDrawElement::MakeText(OutDrawElements, Layer, PaintGeometry, Text, Font,
-				ESlateDrawEffect::None, Color);
+			return FLinearColor(Color.R, Color.G, Color.B, Color.A * FMath::Clamp(Alpha, 0.0f, 1.0f));
 		}
 
 		struct FKeyBox
@@ -322,116 +238,247 @@ namespace AgentOverlay
 			return Boxes;
 		}
 
-		FLinearColor WithAlpha(const FLinearColor& Color, float Alpha)
+#if PLATFORM_WINDOWS
+		// The overlay is a native layered popup (WS_EX_LAYERED + UpdateLayeredWindow) drawn with the
+		// GDI+ flat API loaded from gdiplus.dll at runtime.
+		//
+		// Why not a Slate SWindow with EWindowTransparency::PerPixel: Slate's per-pixel path is dead
+		// code in this engine (SlateApplication hardcodes bEnablePerPixelTransparency = false). A
+		// PerPixel SWindow is created WS_EX_COMPOSITED with an opaque black clear value, and SWindow
+		// additionally paints FCoreStyle's opaque "Window" background/border/outline images over the
+		// whole client area for Normal windows without an OS border. The result on screen was an
+		// opaque 3840x1080 window covering every monitor.
+		// UpdateLayeredWindow with a premultiplied 32-bit DIB gives real per-pixel alpha: only the
+		// HUD pixels are painted, everything else is transparent AND click-through (WS_EX_TRANSPARENT).
+
+		constexpr int32 GpPixelFormat32bppPARGB = 0x000E200B;
+		constexpr int32 GpUnitPixel = 2;
+		constexpr int32 GpSmoothingModeAntiAlias = 4;
+		constexpr int32 GpTextRenderingHintAntiAlias = 4;
+		constexpr int32 GpFontStyleBold = 1;
+
+		const wchar_t* const kOverlayWindowClass = L"AgentBridgeOverlayHost";
+
+		namespace Gp
 		{
-			return FLinearColor(Color.R, Color.G, Color.B, Color.A * FMath::Clamp(Alpha, 0.0f, 1.0f));
+			typedef void* FGraphics;
+			typedef void* FBitmap;
+			typedef void* FImage;
+			typedef void* FBrush;
+			typedef void* FPen;
+			typedef void* FFont;
+			typedef void* FFontFamily;
+			typedef void* FStringFormat;
+
+			struct FStartupInput
+			{
+				uint32 Version;
+				void* DebugEventCallback;
+				int32 SuppressBackgroundThread;
+				int32 SuppressExternalCodecs;
+			};
+
+			struct FRectF
+			{
+				float X;
+				float Y;
+				float Width;
+				float Height;
+			};
+
+			struct FApi
+			{
+				bool bTried = false;
+				bool bReady = false;
+				uintptr_t Token = 0;
+				HMODULE Module = nullptr;
+				int32 (__stdcall* Startup)(uintptr_t*, const FStartupInput*, void*) = nullptr;
+				int32 (__stdcall* CreateBitmapFromScan0)(int32, int32, int32, int32, uint8*, FBitmap*) = nullptr;
+				int32 (__stdcall* DisposeImage)(FImage) = nullptr;
+				int32 (__stdcall* GetImageGraphicsContext)(FImage, FGraphics*) = nullptr;
+				int32 (__stdcall* DeleteGraphics)(FGraphics) = nullptr;
+				int32 (__stdcall* GraphicsClear)(FGraphics, uint32) = nullptr;
+				int32 (__stdcall* SetSmoothingMode)(FGraphics, int32) = nullptr;
+				int32 (__stdcall* SetTextRenderingHint)(FGraphics, int32) = nullptr;
+				int32 (__stdcall* CreateSolidFill)(uint32, FBrush*) = nullptr;
+				int32 (__stdcall* DeleteBrush)(FBrush) = nullptr;
+				int32 (__stdcall* FillRectangle)(FGraphics, FBrush, float, float, float, float) = nullptr;
+				int32 (__stdcall* FillEllipse)(FGraphics, FBrush, float, float, float, float) = nullptr;
+				int32 (__stdcall* CreatePen1)(uint32, float, int32, FPen*) = nullptr;
+				int32 (__stdcall* DeletePen)(FPen) = nullptr;
+				int32 (__stdcall* DrawEllipse)(FGraphics, FPen, float, float, float, float) = nullptr;
+				int32 (__stdcall* DrawLine)(FGraphics, FPen, float, float, float, float) = nullptr;
+				int32 (__stdcall* CreateFontFamilyFromName)(const wchar_t*, void*, FFontFamily*) = nullptr;
+				int32 (__stdcall* DeleteFontFamily)(FFontFamily) = nullptr;
+				int32 (__stdcall* CreateFont)(FFontFamily, float, int32, int32, FFont*) = nullptr;
+				int32 (__stdcall* DeleteFont)(FFont) = nullptr;
+				int32 (__stdcall* CreateStringFormat)(int32, uint16, FStringFormat*) = nullptr;
+				int32 (__stdcall* DeleteStringFormat)(FStringFormat) = nullptr;
+				int32 (__stdcall* SetStringFormatFlags)(FStringFormat, int32) = nullptr;
+				int32 (__stdcall* DrawString)(FGraphics, const wchar_t*, int32, FFont, const FRectF*, FStringFormat, FBrush) = nullptr;
+			};
+
+			FApi GApi;
+
+			template <typename FnType>
+			bool Resolve(HMODULE Module, const char* Name, FnType& Out)
+			{
+				Out = reinterpret_cast<FnType>(::GetProcAddress(Module, Name));
+				return Out != nullptr;
+			}
 		}
 
-		class SAgentOverlayWidget : public SLeafWidget
+		bool EnsureGdiplus()
 		{
-		public:
-			SLATE_BEGIN_ARGS(SAgentOverlayWidget) {}
-			SLATE_END_ARGS()
-
-			void Construct(const FArguments& InArgs)
+			if (Gp::GApi.bReady)
 			{
-				SetCanTick(false);
+				return true;
 			}
-
-			virtual FVector2D ComputeDesiredSize(float) const override
+			if (Gp::GApi.bTried)
 			{
-				return FVector2D(16.0, 16.0);
+				return false;
 			}
-
-			virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry,
-				const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements,
-				int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override
+			Gp::GApi.bTried = true;
+			HMODULE Module = ::LoadLibraryW(L"gdiplus.dll");
+			if (Module == nullptr)
 			{
-				if (!G.bEnabled || !G.bVisible)
-				{
-					return LayerId;
-				}
-				const double Now = NowSeconds();
-				PruneVisuals(Now);
-				int32 Layer = LayerId;
-
-				// Active indicator at the top-center of the primary work area.
-				const double BannerW = 340.0;
-				const double BannerH = 34.0;
-				const double BannerX = (G.PrimaryWorkRect.Min.X + G.PrimaryWorkRect.Max.X) * 0.5 - BannerW * 0.5;
-				const double BannerY = G.PrimaryWorkRect.Min.Y + 10.0;
-				PaintBox(OutDrawElements, AllottedGeometry, Layer, BannerX, BannerY, BannerW, BannerH,
-					FLinearColor(0.03f, 0.05f, 0.08f, 0.82f));
-				const float Pulse = 0.65f + 0.35f * FMath::Sin(static_cast<float>(Now) * 5.0f);
-				PaintBox(OutDrawElements, AllottedGeometry, Layer + 1, BannerX + 12.0, BannerY + 11.0, 12.0, 12.0,
-					FLinearColor(0.10f, 0.95f, 0.62f, Pulse));
-				FString BannerText = TEXT("AGENT CONTROLLING");
-				if (!G.Label.IsEmpty())
-				{
-					BannerText += TEXT("  ·  ") + G.Label;
-				}
-				PaintText(OutDrawElements, AllottedGeometry, Layer + 2, BannerX + 34.0, BannerY + 8.0,
-					BannerW - 44.0, 20.0, BannerText, 13.0f, FLinearColor(0.92f, 0.97f, 1.0f, 0.96f));
-				Layer += 3;
-
-				// Click/tap ripples.
-				for (const FRippleVisual& Ripple : G.Ripples)
-				{
-					const float Age = static_cast<float>(FMath::Clamp((Now - Ripple.StartTime) / Ripple.Duration, 0.0, 1.0));
-					const double Radius = 10.0 + 42.0 * Age;
-					const float Alpha = (1.0f - Age) * 0.95f;
-					PaintCircle(OutDrawElements, AllottedGeometry, Layer, Ripple.Pos, Radius,
-						WithAlpha(Ripple.Color, Alpha), 3.0f);
-					PaintCircle(OutDrawElements, AllottedGeometry, Layer, Ripple.Pos,
-						FMath::Max(2.0, Radius * 0.55), WithAlpha(Ripple.Color, Alpha * 0.55f), 2.0f);
-				}
-
-				// Agent pointer / aim crosshair.
-				if (G.bHasPointer)
-				{
-					const FLinearColor PointerColor(0.20f, 0.92f, 1.0f, 0.95f);
-					const double Arm = 18.0;
-					PaintLine(OutDrawElements, AllottedGeometry, Layer, G.Pointer + FVector2D(-Arm, 0.0),
-						G.Pointer + FVector2D(Arm, 0.0), PointerColor, 2.2f);
-					PaintLine(OutDrawElements, AllottedGeometry, Layer, G.Pointer + FVector2D(0.0, -Arm),
-						G.Pointer + FVector2D(0.0, Arm), PointerColor, 2.2f);
-					PaintCircle(OutDrawElements, AllottedGeometry, Layer, G.Pointer, 11.0, PointerColor, 2.0f);
-					PaintCircle(OutDrawElements, AllottedGeometry, Layer, G.Pointer, 2.5, PointerColor, 2.0f);
-				}
-
-				// Keycap/HUD tips near the pointer (or bottom-center) with hold progress.
-				const TArray<FKeyBox> Boxes = LayoutKeyBoxes(Now);
-				for (const FKeyBox& Box : Boxes)
-				{
-					const float Alpha = static_cast<float>(Box.Alpha);
-					PaintBox(OutDrawElements, AllottedGeometry, Layer, Box.X, Box.Y, Box.W, Box.H,
-						FLinearColor(0.04f, 0.06f, 0.10f, 0.86f * Alpha));
-					PaintBox(OutDrawElements, AllottedGeometry, Layer + 1, Box.X + 2.0, Box.Y + 2.0, Box.W - 4.0, 2.0,
-						FLinearColor(0.20f, 0.92f, 1.0f, 0.85f * Alpha));
-					PaintText(OutDrawElements, AllottedGeometry, Layer + 2, Box.X + 8.0, Box.Y + 6.0,
-						Box.W - 16.0, 20.0, Box.Label, 13.0f,
-						FLinearColor(0.94f, 0.98f, 1.0f, Alpha));
-					const double BarW = FMath::Max(0.0, Box.W - 16.0);
-					PaintBox(OutDrawElements, AllottedGeometry, Layer + 1, Box.X + 8.0, Box.Y + Box.H - 7.0,
-						BarW, 3.0, FLinearColor(1.0f, 1.0f, 1.0f, 0.18f * Alpha));
-					PaintBox(OutDrawElements, AllottedGeometry, Layer + 2, Box.X + 8.0, Box.Y + Box.H - 7.0,
-						BarW * FMath::Clamp(Box.Progress, 0.0, 1.0), 3.0,
-						FLinearColor(0.20f, 0.95f, 0.68f, 0.95f * Alpha));
-				}
-				Layer += 4;
-				return Layer;
+				UE_LOG(LogAgentOverlay, Warning, TEXT("gdiplus.dll unavailable; overlay disabled"));
+				return false;
 			}
-		};
+			Gp::GApi.Module = Module;
+			const bool bResolved =
+				Gp::Resolve(Module, "GdiplusStartup", Gp::GApi.Startup)
+				&& Gp::Resolve(Module, "GdipCreateBitmapFromScan0", Gp::GApi.CreateBitmapFromScan0)
+				&& Gp::Resolve(Module, "GdipDisposeImage", Gp::GApi.DisposeImage)
+				&& Gp::Resolve(Module, "GdipGetImageGraphicsContext", Gp::GApi.GetImageGraphicsContext)
+				&& Gp::Resolve(Module, "GdipDeleteGraphics", Gp::GApi.DeleteGraphics)
+				&& Gp::Resolve(Module, "GdipGraphicsClear", Gp::GApi.GraphicsClear)
+				&& Gp::Resolve(Module, "GdipSetSmoothingMode", Gp::GApi.SetSmoothingMode)
+				&& Gp::Resolve(Module, "GdipSetTextRenderingHint", Gp::GApi.SetTextRenderingHint)
+				&& Gp::Resolve(Module, "GdipCreateSolidFill", Gp::GApi.CreateSolidFill)
+				&& Gp::Resolve(Module, "GdipDeleteBrush", Gp::GApi.DeleteBrush)
+				&& Gp::Resolve(Module, "GdipFillRectangle", Gp::GApi.FillRectangle)
+				&& Gp::Resolve(Module, "GdipFillEllipse", Gp::GApi.FillEllipse)
+				&& Gp::Resolve(Module, "GdipCreatePen1", Gp::GApi.CreatePen1)
+				&& Gp::Resolve(Module, "GdipDeletePen", Gp::GApi.DeletePen)
+				&& Gp::Resolve(Module, "GdipDrawEllipse", Gp::GApi.DrawEllipse)
+				&& Gp::Resolve(Module, "GdipDrawLine", Gp::GApi.DrawLine)
+				&& Gp::Resolve(Module, "GdipCreateFontFamilyFromName", Gp::GApi.CreateFontFamilyFromName)
+				&& Gp::Resolve(Module, "GdipDeleteFontFamily", Gp::GApi.DeleteFontFamily)
+				&& Gp::Resolve(Module, "GdipCreateFont", Gp::GApi.CreateFont)
+				&& Gp::Resolve(Module, "GdipDeleteFont", Gp::GApi.DeleteFont)
+				&& Gp::Resolve(Module, "GdipCreateStringFormat", Gp::GApi.CreateStringFormat)
+				&& Gp::Resolve(Module, "GdipDeleteStringFormat", Gp::GApi.DeleteStringFormat)
+				&& Gp::Resolve(Module, "GdipSetStringFormatFlags", Gp::GApi.SetStringFormatFlags)
+				&& Gp::Resolve(Module, "GdipDrawString", Gp::GApi.DrawString);
+			if (!bResolved)
+			{
+				UE_LOG(LogAgentOverlay, Warning, TEXT("gdiplus.dll is missing exported functions; overlay disabled"));
+				return false;
+			}
+			Gp::FStartupInput Input = {1, nullptr, 0, 0};
+			if (Gp::GApi.Startup(&Gp::GApi.Token, &Input, nullptr) != 0)
+			{
+				UE_LOG(LogAgentOverlay, Warning, TEXT("GdiplusStartup failed; overlay disabled"));
+				return false;
+			}
+			Gp::GApi.bReady = true;
+			return true;
+		}
 
-		void EnsureWindow()
+		/** FLinearColor (linear, 0..1) -> GDI+ ARGB (sRGB 8-bit, straight alpha). */
+		uint32 ToGdiArgb(const FLinearColor& Color)
 		{
-			if (G.Window.IsValid() && FSlateApplication::IsInitialized())
+			const FColor Srgb = Color.ToFColor(true);
+			return (static_cast<uint32>(Srgb.A) << 24)
+				| (static_cast<uint32>(Srgb.R) << 16)
+				| (static_cast<uint32>(Srgb.G) << 8)
+				| static_cast<uint32>(Srgb.B);
+		}
+
+		void ReleaseDib()
+		{
+			if (G.MemDC != nullptr)
 			{
-				return;
+				if (G.OldDib != nullptr)
+				{
+					::SelectObject(G.MemDC, G.OldDib);
+					G.OldDib = nullptr;
+				}
+				::DeleteDC(G.MemDC);
+				G.MemDC = nullptr;
+			}
+			if (G.Dib != nullptr)
+			{
+				::DeleteObject(G.Dib);
+				G.Dib = nullptr;
+			}
+			G.DibBits = nullptr;
+			G.DibWidth = 0;
+			G.DibHeight = 0;
+		}
+
+		bool EnsureDib()
+		{
+			const int32 Width = FMath::Max(1, G.VirtualRect.Width());
+			const int32 Height = FMath::Max(1, G.VirtualRect.Height());
+			if (G.Dib != nullptr && G.DibWidth == Width && G.DibHeight == Height)
+			{
+				return true;
+			}
+			ReleaseDib();
+			HDC ScreenDC = ::GetDC(nullptr);
+			G.MemDC = ::CreateCompatibleDC(ScreenDC);
+			::ReleaseDC(nullptr, ScreenDC);
+			if (G.MemDC == nullptr)
+			{
+				return false;
+			}
+			BITMAPINFO Bmi = {};
+			Bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+			Bmi.bmiHeader.biWidth = Width;
+			Bmi.bmiHeader.biHeight = -Height;
+			Bmi.bmiHeader.biPlanes = 1;
+			Bmi.bmiHeader.biBitCount = 32;
+			Bmi.bmiHeader.biCompression = BI_RGB;
+			void* Bits = nullptr;
+			G.Dib = ::CreateDIBSection(G.MemDC, &Bmi, DIB_RGB_COLORS, &Bits, nullptr, 0);
+			if (G.Dib == nullptr || Bits == nullptr)
+			{
+				ReleaseDib();
+				return false;
+			}
+			G.DibBits = Bits;
+			G.OldDib = ::SelectObject(G.MemDC, G.Dib);
+			G.DibWidth = Width;
+			G.DibHeight = Height;
+			return true;
+		}
+
+		LRESULT CALLBACK OverlayWndProc(HWND Hwnd, UINT Msg, WPARAM WParam, LPARAM LParam)
+		{
+			switch (Msg)
+			{
+			case WM_NCHITTEST:
+				return HTTRANSPARENT;
+			case WM_MOUSEACTIVATE:
+				return MA_NOACTIVATE;
+			case WM_ERASEBKGND:
+				return 1;
+			default:
+				return ::DefWindowProcW(Hwnd, Msg, WParam, LParam);
+			}
+		}
+
+		bool EnsureWindow()
+		{
+			if (G.Hwnd != nullptr)
+			{
+				return true;
 			}
 			if (IsRunningCommandlet() || !FSlateApplication::IsInitialized())
 			{
-				return;
+				return false;
 			}
 			int32 Left = 0, Top = 0, Right = 0, Bottom = 0;
 			int32 WorkLeft = 0, WorkTop = 0, WorkRight = 0, WorkBottom = 0;
@@ -439,72 +486,344 @@ namespace AgentOverlay
 			G.VirtualRect = FIntRect(Left, Top, Right, Bottom);
 			G.PrimaryWorkRect = FIntRect(WorkLeft, WorkTop, WorkRight, WorkBottom);
 			G.LastDisplayCheck = NowSeconds();
-			const double Width = FMath::Max(1, Right - Left);
-			const double Height = FMath::Max(1, Bottom - Top);
-
-			TSharedRef<SAgentOverlayWidget> Content = SNew(SAgentOverlayWidget);
-			Content->SetVisibility(EVisibility::HitTestInvisible);
-			TSharedRef<SWindow> Window = SNew(SWindow)
-				.Type(EWindowType::Normal)
-				.Title(FText::GetEmpty())
-				.SizingRule(ESizingRule::UserSized)
-				.AutoCenter(EAutoCenter::None)
-				.ScreenPosition(FVector2f(static_cast<float>(Left), static_cast<float>(Top)))
-				.ClientSize(FVector2f(static_cast<float>(Width), static_cast<float>(Height)))
-				.AdjustInitialSizeAndPositionForDPIScale(false)
-				.SaneWindowPlacement(false)
-				.SupportsTransparency(EWindowTransparency::PerPixel)
-				.InitialOpacity(1.0f)
-				.IsTopmostWindow(true)
-				.FocusWhenFirstShown(false)
-				.ActivationPolicy(EWindowActivationPolicy::Never)
-				.UseOSWindowBorder(false)
-				.CreateTitleBar(false)
-				.HasCloseButton(false)
-				.SupportsMaximize(false)
-				.SupportsMinimize(false)
-				.LayoutBorder(FMargin(0))
-				.UserResizeBorder(FMargin(0))
-				.Content()
-				[
-					SNew(SOverlay)
-					.Visibility(EVisibility::HitTestInvisible)
-					+ SOverlay::Slot()
-					[
-						Content
-					]
-				];
-			Window->SetAcceptsInput(false);
-			G.Window = Window;
-			G.OverlayWidget = Content;
-			FSlateApplication::Get().AddWindow(Window, false);
-			Window->ShowWindow();
-			UE_LOG(LogAgentOverlay, Log, TEXT("overlay window created (%dx%d at %d,%d)"),
-				static_cast<int32>(Width), static_cast<int32>(Height), Left, Top);
+			if (!EnsureGdiplus())
+			{
+				return false;
+			}
+			const HINSTANCE Instance = ::GetModuleHandleW(nullptr);
+			if (!G.bClassRegistered)
+			{
+				WNDCLASSEXW WindowClass = {};
+				WindowClass.cbSize = sizeof(WNDCLASSEXW);
+				WindowClass.lpfnWndProc = &OverlayWndProc;
+				WindowClass.hInstance = Instance;
+				WindowClass.lpszClassName = kOverlayWindowClass;
+				if (::RegisterClassExW(&WindowClass) == 0)
+				{
+					UE_LOG(LogAgentOverlay, Warning, TEXT("overlay window class registration failed (err=%u)"),
+						static_cast<uint32>(::GetLastError()));
+					return false;
+				}
+				G.bClassRegistered = true;
+			}
+			const int32 Width = FMath::Max(1, Right - Left);
+			const int32 Height = FMath::Max(1, Bottom - Top);
+			G.Hwnd = ::CreateWindowExW(
+				WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+				kOverlayWindowClass, L"", WS_POPUP,
+				Left, Top, Width, Height, nullptr, nullptr, Instance, nullptr);
+			if (G.Hwnd == nullptr)
+			{
+				UE_LOG(LogAgentOverlay, Warning, TEXT("overlay window creation failed (err=%u)"),
+					static_cast<uint32>(::GetLastError()));
+				return false;
+			}
+			UE_LOG(LogAgentOverlay, Log, TEXT("overlay window created (%dx%d at %d,%d)"), Width, Height, Left, Top);
+			return true;
 		}
 
-		void ShowWindow()
+		/** Paints HUD elements in desktop screen coordinates onto the layered DIB. */
+		class FOverlayPainter
 		{
-			EnsureWindow();
-			if (G.Window.IsValid() && !G.bVisible)
+		public:
+			FOverlayPainter(Gp::FGraphics InGraphics, double InOriginX, double InOriginY)
+				: Graphics(InGraphics), OriginX(InOriginX), OriginY(InOriginY)
 			{
-				G.Window->ShowWindow();
-				G.Window->BringToFront(false);
 			}
-			G.bVisible = G.Window.IsValid();
+
+			void Box(double ScreenX, double ScreenY, double WidthPx, double HeightPx, const FLinearColor& Color) const
+			{
+				if (WidthPx <= 0.5 || HeightPx <= 0.5)
+				{
+					return;
+				}
+				Gp::FBrush Brush = nullptr;
+				if (Gp::GApi.CreateSolidFill(ToGdiArgb(Color), &Brush) != 0 || Brush == nullptr)
+				{
+					return;
+				}
+				Gp::GApi.FillRectangle(Graphics, Brush,
+					static_cast<float>(ScreenX - OriginX), static_cast<float>(ScreenY - OriginY),
+					static_cast<float>(WidthPx), static_cast<float>(HeightPx));
+				Gp::GApi.DeleteBrush(Brush);
+			}
+
+			void CircleOutline(const FVector2D& Center, double RadiusPx, const FLinearColor& Color, float ThicknessPx) const
+			{
+				if (RadiusPx <= 0.5)
+				{
+					return;
+				}
+				Gp::FPen Pen = nullptr;
+				if (Gp::GApi.CreatePen1(ToGdiArgb(Color), ThicknessPx, GpUnitPixel, &Pen) != 0 || Pen == nullptr)
+				{
+					return;
+				}
+				Gp::GApi.DrawEllipse(Graphics, Pen,
+					static_cast<float>(Center.X - OriginX - RadiusPx), static_cast<float>(Center.Y - OriginY - RadiusPx),
+					static_cast<float>(RadiusPx * 2.0), static_cast<float>(RadiusPx * 2.0));
+				Gp::GApi.DeletePen(Pen);
+			}
+
+			void FilledCircle(const FVector2D& Center, double RadiusPx, const FLinearColor& Color) const
+			{
+				if (RadiusPx <= 0.5)
+				{
+					return;
+				}
+				Gp::FBrush Brush = nullptr;
+				if (Gp::GApi.CreateSolidFill(ToGdiArgb(Color), &Brush) != 0 || Brush == nullptr)
+				{
+					return;
+				}
+				Gp::GApi.FillEllipse(Graphics, Brush,
+					static_cast<float>(Center.X - OriginX - RadiusPx), static_cast<float>(Center.Y - OriginY - RadiusPx),
+					static_cast<float>(RadiusPx * 2.0), static_cast<float>(RadiusPx * 2.0));
+				Gp::GApi.DeleteBrush(Brush);
+			}
+
+			void Line(const FVector2D& A, const FVector2D& B, const FLinearColor& Color, float ThicknessPx) const
+			{
+				Gp::FPen Pen = nullptr;
+				if (Gp::GApi.CreatePen1(ToGdiArgb(Color), ThicknessPx, GpUnitPixel, &Pen) != 0 || Pen == nullptr)
+				{
+					return;
+				}
+				Gp::GApi.DrawLine(Graphics, Pen,
+					static_cast<float>(A.X - OriginX), static_cast<float>(A.Y - OriginY),
+					static_cast<float>(B.X - OriginX), static_cast<float>(B.Y - OriginY));
+				Gp::GApi.DeletePen(Pen);
+			}
+
+			void Text(Gp::FFont Font, Gp::FStringFormat Format, double ScreenX, double ScreenY,
+				double WidthPx, double HeightPx, const FString& Value, const FLinearColor& Color) const
+			{
+				if (Font == nullptr || Value.IsEmpty() || WidthPx <= 1.0)
+				{
+					return;
+				}
+				Gp::FBrush Brush = nullptr;
+				if (Gp::GApi.CreateSolidFill(ToGdiArgb(Color), &Brush) != 0 || Brush == nullptr)
+				{
+					return;
+				}
+				const FTCHARToUTF16 Utf16(*Value, Value.Len());
+				const Gp::FRectF Layout{
+					static_cast<float>(ScreenX - OriginX), static_cast<float>(ScreenY - OriginY),
+					static_cast<float>(WidthPx), static_cast<float>(HeightPx)};
+				const wchar_t* WideText = reinterpret_cast<const wchar_t*>(Utf16.Get());
+				Gp::GApi.DrawString(Graphics, WideText, Utf16.Length(), Font, &Layout, Format, Brush);
+				Gp::GApi.DeleteBrush(Brush);
+			}
+
+		private:
+			Gp::FGraphics Graphics = nullptr;
+			double OriginX = 0.0;
+			double OriginY = 0.0;
+		};
+
+		void RenderOverlay()
+		{
+			if (G.Hwnd == nullptr || !G.bVisible || !G.bEnabled || !Gp::GApi.bReady)
+			{
+				return;
+			}
+			if (!EnsureDib())
+			{
+				return;
+			}
+			const double Now = NowSeconds();
+			PruneVisuals(Now);
+
+			Gp::FBitmap Bitmap = nullptr;
+			Gp::FGraphics Graphics = nullptr;
+			if (Gp::GApi.CreateBitmapFromScan0(G.DibWidth, G.DibHeight, G.DibWidth * 4,
+					GpPixelFormat32bppPARGB, static_cast<uint8*>(G.DibBits), &Bitmap) != 0 || Bitmap == nullptr)
+			{
+				return;
+			}
+			if (Gp::GApi.GetImageGraphicsContext(Bitmap, &Graphics) != 0 || Graphics == nullptr)
+			{
+				Gp::GApi.DisposeImage(Bitmap);
+				return;
+			}
+			Gp::GApi.SetSmoothingMode(Graphics, GpSmoothingModeAntiAlias);
+			Gp::GApi.SetTextRenderingHint(Graphics, GpTextRenderingHintAntiAlias);
+			Gp::GApi.GraphicsClear(Graphics, 0x00000000);
+
+			FOverlayPainter Painter(Graphics,
+				static_cast<double>(G.VirtualRect.Min.X), static_cast<double>(G.VirtualRect.Min.Y));
+
+			Gp::FFontFamily Family = nullptr;
+			Gp::FFont Font = nullptr;
+			Gp::FStringFormat Format = nullptr;
+			if (Gp::GApi.CreateFontFamilyFromName(L"Segoe UI", nullptr, &Family) == 0 && Family != nullptr)
+			{
+				Gp::GApi.CreateFont(Family, 13.0f, GpFontStyleBold, GpUnitPixel, &Font);
+			}
+			if (Gp::GApi.CreateStringFormat(0, 0, &Format) == 0 && Format != nullptr)
+			{
+				// NoWrap (0x1000) | NoClip (0x4000): 单行 HUD 文本不换行、不裁剪出括号。
+				Gp::GApi.SetStringFormatFlags(Format, 0x1000 | 0x4000);
+			}
+
+			// Active indicator at the top-center of the primary work area.
+			const double BannerW = 340.0;
+			const double BannerH = 34.0;
+			const double BannerX = (G.PrimaryWorkRect.Min.X + G.PrimaryWorkRect.Max.X) * 0.5 - BannerW * 0.5;
+			const double BannerY = G.PrimaryWorkRect.Min.Y + 10.0;
+			Painter.Box(BannerX, BannerY, BannerW, BannerH, FLinearColor(0.03f, 0.05f, 0.08f, 0.82f));
+			const float Pulse = 0.65f + 0.35f * FMath::Sin(static_cast<float>(Now) * 5.0f);
+			Painter.Box(BannerX + 12.0, BannerY + 11.0, 12.0, 12.0, FLinearColor(0.10f, 0.95f, 0.62f, Pulse));
+			FString BannerText = TEXT("AGENT CONTROLLING");
+			if (!G.Label.IsEmpty())
+			{
+				BannerText += TEXT("  ·  ") + G.Label;
+			}
+			Painter.Text(Font, Format, BannerX + 34.0, BannerY + 8.0, BannerW - 44.0, 20.0, BannerText,
+				FLinearColor(0.92f, 0.97f, 1.0f, 0.96f));
+
+			// Click/tap ripples.
+			for (const FRippleVisual& Ripple : G.Ripples)
+			{
+				const float Age = static_cast<float>(FMath::Clamp((Now - Ripple.StartTime) / Ripple.Duration, 0.0, 1.0));
+				const double Radius = 10.0 + 42.0 * Age;
+				const float Alpha = (1.0f - Age) * 0.95f;
+				Painter.CircleOutline(Ripple.Pos, Radius, WithAlpha(Ripple.Color, Alpha), 3.0f);
+				Painter.CircleOutline(Ripple.Pos, FMath::Max(2.0, Radius * 0.55), WithAlpha(Ripple.Color, Alpha * 0.55f), 2.0f);
+			}
+
+			// Agent pointer / aim crosshair.
+			if (G.bHasPointer)
+			{
+				const FLinearColor PointerColor(0.20f, 0.92f, 1.0f, 0.95f);
+				const double Arm = 18.0;
+				Painter.Line(G.Pointer + FVector2D(-Arm, 0.0), G.Pointer + FVector2D(Arm, 0.0), PointerColor, 2.2f);
+				Painter.Line(G.Pointer + FVector2D(0.0, -Arm), G.Pointer + FVector2D(0.0, Arm), PointerColor, 2.2f);
+				Painter.CircleOutline(G.Pointer, 11.0, PointerColor, 2.0f);
+				Painter.FilledCircle(G.Pointer, 2.5, PointerColor);
+			}
+
+			// Keycap/HUD tips near the pointer (or bottom-center) with hold progress.
+			for (const FKeyBox& Box : LayoutKeyBoxes(Now))
+			{
+				const float Alpha = static_cast<float>(Box.Alpha);
+				Painter.Box(Box.X, Box.Y, Box.W, Box.H, FLinearColor(0.04f, 0.06f, 0.10f, 0.86f * Alpha));
+				Painter.Box(Box.X + 2.0, Box.Y + 2.0, Box.W - 4.0, 2.0, FLinearColor(0.20f, 0.92f, 1.0f, 0.85f * Alpha));
+				Painter.Text(Font, Format, Box.X + 8.0, Box.Y + 6.0, Box.W - 16.0, 20.0, Box.Label,
+					FLinearColor(0.94f, 0.98f, 1.0f, Alpha));
+				const double BarW = FMath::Max(0.0, Box.W - 16.0);
+				Painter.Box(Box.X + 8.0, Box.Y + Box.H - 7.0, BarW, 3.0, FLinearColor(1.0f, 1.0f, 1.0f, 0.18f * Alpha));
+				Painter.Box(Box.X + 8.0, Box.Y + Box.H - 7.0, BarW * FMath::Clamp(Box.Progress, 0.0, 1.0), 3.0,
+					FLinearColor(0.20f, 0.95f, 0.68f, 0.95f * Alpha));
+			}
+
+			if (Format != nullptr)
+			{
+				Gp::GApi.DeleteStringFormat(Format);
+			}
+			if (Font != nullptr)
+			{
+				Gp::GApi.DeleteFont(Font);
+			}
+			if (Family != nullptr)
+			{
+				Gp::GApi.DeleteFontFamily(Family);
+			}
+			Gp::GApi.DeleteGraphics(Graphics);
+			Gp::GApi.DisposeImage(Bitmap);
+
+			// BLENDFUNCTION{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA}: 逐像素 alpha 混合到桌面。
+			POINT Dst{static_cast<LONG>(G.VirtualRect.Min.X), static_cast<LONG>(G.VirtualRect.Min.Y)};
+			POINT Src{0, 0};
+			SIZE Size{G.DibWidth, G.DibHeight};
+			BLENDFUNCTION Blend{};
+			Blend.BlendOp = AC_SRC_OVER;
+			Blend.BlendFlags = 0;
+			Blend.SourceConstantAlpha = 255;
+			Blend.AlphaFormat = AC_SRC_ALPHA;
+			::UpdateLayeredWindow(G.Hwnd, nullptr, &Dst, &Size, G.MemDC, &Src, 0, &Blend, ULW_ALPHA);
+			G.LastRenderTime = Now;
+			G.bNeedsRender = false;
+		}
+#else
+		// 只有 Windows 有原生分层 overlay 窗口；其它平台不可见（状态/软件合成仍可用）。
+		bool EnsureWindow()
+		{
+			return false;
+		}
+
+		void RenderOverlay()
+		{
+		}
+#endif
+
+		void UpdateDisplayRect(bool bForce)
+		{
+			const double Now = NowSeconds();
+			if (!bForce && Now - G.LastDisplayCheck < 0.5)
+			{
+				return;
+			}
+			G.LastDisplayCheck = Now;
+			int32 Left = 0, Top = 0, Right = 0, Bottom = 0;
+			int32 WorkLeft = 0, WorkTop = 0, WorkRight = 0, WorkBottom = 0;
+			ReadDisplayMetrics(Left, Top, Right, Bottom, WorkLeft, WorkTop, WorkRight, WorkBottom);
+			const FIntRect NewVirtual(Left, Top, Right, Bottom);
+			const FIntRect NewWork(WorkLeft, WorkTop, WorkRight, WorkBottom);
+			if (NewVirtual != G.VirtualRect || NewWork != G.PrimaryWorkRect)
+			{
+				G.VirtualRect = NewVirtual;
+				G.PrimaryWorkRect = NewWork;
+#if PLATFORM_WINDOWS
+				if (G.Hwnd != nullptr)
+				{
+					::SetWindowPos(G.Hwnd, HWND_TOPMOST, Left, Top,
+						FMath::Max(1, Right - Left), FMath::Max(1, Bottom - Top),
+						SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+					ReleaseDib();
+				}
+#endif
+				InvalidateOverlay();
+			}
+		}
+
+		void ShowOverlay()
+		{
+			if (!EnsureWindow())
+			{
+				G.bVisible = false;
+				return;
+			}
+#if PLATFORM_WINDOWS
+			if (!G.bVisible)
+			{
+				// SW_SHOWNOACTIVATE: 显示但不激活（不抢前台焦点）。
+				::ShowWindow(G.Hwnd, SW_SHOWNOACTIVATE);
+				::SetWindowPos(G.Hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+					SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+			}
+			G.bVisible = G.Hwnd != nullptr;
+			if (G.bVisible)
+			{
+				RenderOverlay();
+			}
+#endif
 		}
 
 		void HideInternal()
 		{
-			if (G.Window.IsValid())
+#if PLATFORM_WINDOWS
+			if (G.Hwnd != nullptr)
 			{
-				G.Window->HideWindow();
+				::ShowWindow(G.Hwnd, SW_HIDE);
 			}
+#endif
 			G.bVisible = false;
 			G.Ripples.Reset();
 			G.Keys.Reset();
 			G.bHasPointer = false;
-			InvalidateOverlay();
+			G.bNeedsRender = false;
 		}
 
 		void WakeInternal(const FString& Label)
@@ -519,7 +838,7 @@ namespace AgentOverlay
 			{
 				G.Label = Label;
 			}
-			ShowWindow();
+			ShowOverlay();
 			UpdateDisplayRect(true);
 			InvalidateOverlay();
 		}
@@ -892,6 +1211,7 @@ namespace AgentOverlay
 		Rect->SetNumberField(TEXT("right"), G.VirtualRect.Max.X);
 		Rect->SetNumberField(TEXT("bottom"), G.VirtualRect.Max.Y);
 		Data->SetObjectField(TEXT("screenRect"), Rect);
+		// 原生分层窗口（WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_TOPMOST）本身就是置顶 + 点击穿透。
 		Data->SetBoolField(TEXT("topmost"), true);
 		Data->SetBoolField(TEXT("clickThrough"), true);
 		return Data;
@@ -971,13 +1291,12 @@ namespace AgentOverlay
 			HideInternal();
 			return true;
 		}
-		InvalidateOverlay();
+		// 动画（横幅呼吸点、涟漪、按键进度条）按 30Hz 重绘即可，不必每帧重传整屏 DIB。
+		if (G.bNeedsRender || Now - G.LastRenderTime >= (1.0 / 30.0))
+		{
+			RenderOverlay();
+		}
 		return true;
-	}
-
-	bool IsOverlayWindow(const TSharedPtr<SWindow>& Window)
-	{
-		return Window.IsValid() && G.Window.IsValid() && Window.Get() == G.Window.Get();
 	}
 
 	void Shutdown()
@@ -989,12 +1308,14 @@ namespace AgentOverlay
 		}
 		G.bTickerRegistered = false;
 		HideInternal();
-		if (G.Window.IsValid())
+#if PLATFORM_WINDOWS
+		if (G.Hwnd != nullptr)
 		{
-			G.Window->DestroyWindowImmediately();
-			G.Window.Reset();
+			::DestroyWindow(G.Hwnd);
+			G.Hwnd = nullptr;
 		}
-		G.OverlayWidget.Reset();
+		ReleaseDib();
+#endif
 	}
 
 	void RegisterTicker()
