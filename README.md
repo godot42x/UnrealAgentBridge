@@ -59,13 +59,22 @@ MCP 协议只存在于 sidecar。引擎侧不知道 MCP 的存在，只提供一
 
 | 部分 | 位置 | 说明 |
 |---|---|---|
-| 编辑器插件 | `Plugins/AgentBridge/` | Editor 模块，可拔插；禁用后对游戏与编辑器的其他部分无影响 |
+| 编辑器插件 | `Plugins/AgentBridge/` | 两个模块（见下）；可拔插，禁用后对游戏与编辑器的其他部分无影响 |
 | MCP sidecar | `Plugins/AgentBridge/Tools/agent_bridge.py` | 零依赖（仅标准库），实现 MCP stdio 协议与后端选择 |
 | 离线宿主 | `UAgentBridgeCommandlet` | `-run=AgentBridgeCommandlet -Request=... -Response=...` |
 
-插件自带数据层（`Source/AgentBridge/{Public,Private}/Asset/`），**不依赖 `GTEditor` 或任何游戏模块**；
-这样整套插件可以原样装进任意 UE 项目。在线/离线、单点/批量共用同一个 `AgentTools` 语义层，
-避免多条路径产生行为漂移。
+插件按宿主拆成两个模块：
+
+| 模块 | Type | 内容 |
+|---|---|---|
+| `AgentBridgeRuntime` | Runtime（编辑器与游戏都加载） | HTTP 端点与实例注册、工具注册表/信封（`ping` / `batch` / `log_tail`）、`game_*` 游戏世界工具（`game_state` / `game_actors` / `game_object` / `game_components` / `game_exec` / `game_trace` / `game_input` / `game_input_bindings` / `game_screenshot` / `game_reflect` / `game_object_json` / `game_subsystem_json`，原名 `pie_*`）与视口内 overlay（`overlay_state` / `overlay_configure` 也在这里） |
+| `AgentBridgeEditor` | Editor（仅编辑器二进制） | 资产/控件/编辑器 UI（`slate_*`）/改动日志/Python 逃生舱/Live Coding/编辑器会话（`editor_open_map`、`pie_start` / `pie_stop` / `pie_state`、`close_editor`）与全桌面 overlay |
+
+插件自带数据层（`Source/AgentBridgeEditor/{Public,Private}/Asset/`），**不依赖 `GTEditor` 或任何游戏模块**；
+这样整套插件可以原样装进任意 UE 项目。在线/离线、单点/批量共用同一个 `AgentTools` 语义层
+（`Source/AgentBridgeRuntime/`），避免多条路径产生行为漂移。独立运行的游戏（`-game` / 打包）
+只加载 `AgentBridgeRuntime`，`game_*` 工具按「优先 PIE 世界、其次独立游戏世界」解析，PIE 与游戏
+共用同一套实现。
 
 ## 安装
 
@@ -73,6 +82,20 @@ MCP 协议只存在于 sidecar。引擎侧不知道 MCP 的存在，只提供一
    并在 `<YourProject>.uproject` 里启用：
    `{"Name": "AgentBridge", "Enabled": true}`。不需要时改成 `"Enabled": false` 即可整体关闭。
 2. 配置 MCP 客户端（`.mcp.json` 放在项目根目录，从该目录启动 CLI）。
+
+### 端点开关（由项目决定）
+
+Runtime 模块在编辑器宿主默认启动 HTTP 端点、在游戏宿主（`-game` / 打包）默认不启动；
+策略完全交给项目，插件不硬编码"游戏里一定要开/关"：
+
+| 方式 | 作用 |
+|---|---|
+| `-AgentBridge`（命令行） | 任一宿主强制启动端点 |
+| `-NoAgentBridge`（命令行） | 任一宿主强制关闭端点 |
+| `[AgentBridge] EditorServer=true/false`（`Config/DefaultGame.ini`，默认 `true`） | 编辑器宿主是否启动端点 |
+| `[AgentBridge] RuntimeServer=true/false`（`Config/DefaultGame.ini`，默认 `false`） | 游戏宿主是否启动端点 |
+
+是否把模块编进发行包（Shipping）由项目的打包配置 / `.uproject` 插件列表决定。
 
 ## Flowwright extension（`flowwright_extension/`）
 
@@ -781,21 +804,28 @@ UMG 的布局有一半不在代码里：锚点、槽位对齐、内边距、行�
   死循环会挂住当前进程。离线后端是独立进程，挂住不影响编辑器。
 
 
-## 全屏操控 overlay、改动日志与池 slot（2026-12-25）
+## 操控 overlay、改动日志与池 slot（2026-12-27）
 
-- **全屏 overlay**：调用 `slate_input` / `pie_input` 等键鼠注入工具时自动唤醒（无需 Flow Action）；
-  `overlay_state` 查询可见/指针/按键 tips/屏幕矩形/超时，`overlay_configure` 配置
-  `{enabled, inactivity_seconds}`。overlay 是原生 Win32 分层弹窗（`WS_EX_LAYERED | WS_EX_TRANSPARENT |
-  WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`，`UpdateLayeredWindow` + GDI+ 逐像素 alpha），
-  覆盖整个虚拟桌面：只有 HUD 笔画（"AGENT CONTROLLING" banner、指针/准星、点击/鼠标键涟漪、按键 tips
-  与长按进度）有像素，其余区域全透明、点击穿透、不抢焦点；多屏/DPI 变化自动对齐工作区；无输入超时、
-  `pie_stop`、关闭或禁用时隐藏。
-  **不要换回 Slate `SWindow` + `EWindowTransparency::PerPixel`**：本引擎里该路径没启用
+- **两套 overlay，各管一边**：
+  - 编辑器 UI 操作（`slate_input` 等）：`AgentBridgeEditor` 的全桌面 overlay —— 原生 Win32 分层弹窗
+    （`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`，
+    `UpdateLayeredWindow` + GDI+ 逐像素 alpha），覆盖整个虚拟桌面：只有 HUD 笔画
+    （"AGENT CONTROLLING" banner、指针/准星、点击/鼠标键涟漪、按键 tips 与长按进度）有像素，
+    其余区域全透明、点击穿透、不抢焦点；多屏/DPI 变化自动对齐工作区。
+  - 游戏内输入（`game_input` 等）：`AgentBridgeRuntime` 的视口内 HUD —— Slate leaf widget 通过
+    `UGameViewportClient::AddViewportWidgetContent` 挂在游戏视口上（`HitTestInvisible`）：
+    编辑器内嵌 PIE 只盖 PIE 视口、PIE 独立窗口跟着那个窗口走、独立运行/打包游戏盖在游戏窗口视口内，
+    不盖编辑器 shell，不用桌面级透明技巧。指针与按键 tips 以视口本地坐标布局。
+  两套都在无输入超时、`pie_stop` / 游戏停止、关闭或禁用时隐藏。
+  **桌面 overlay 不要换回 Slate `SWindow` + `EWindowTransparency::PerPixel`**：本引擎里该路径没启用
   （`SlateApplication.cpp` 硬编码 `bEnablePerPixelTransparency = false`），PerPixel 窗口会清成不透明黑底，
   且 `SWindow` 对无 OS 边框的 Normal 窗口还会铺一整张 `FCoreStyle` 深色背景/边框图 —— 实机表现就是整屏
   不透明盖住桌面（2026-12-26 实测复现并改掉）。
-  截图默认不含 overlay；`pie_screenshot` / `slate_screenshot` 传 `include_overlay: true` 才把当前
-  overlay 视觉软件合成进 PNG（`CompositeIntoPixels`，与屏幕上的分层窗口无关）。
+  `overlay_state` 返回可见/指针/按键 tips/矩形/超时，并同时带 `desktop` 与 `viewport` 两段
+  （顶层字段保留兼容镜像）；`overlay_configure` 的 `{enabled, inactivity_seconds}` 同时作用于两者。
+  截图默认不含 overlay；`game_screenshot` 传 `include_overlay: true` 时软件合成视口 HUD
+  （`CompositeViewportHudIntoPixels`），`slate_screenshot` 传 `include_overlay: true` 时合成桌面 overlay
+  （`CompositeIntoPixels`，与屏幕上的分层窗口无关）。
 - **改动日志**：`change_journal_begin`（记录当前 dirty 包基线）、`change_journal_report`、
   `change_journal_end`、`change_journal_discard_test_changes`。报告区分
   `preExistingDirty`（用户既有）、`testDirty`（测试产生）、`modifiedPreExisting`（基线已脏且会话内
@@ -812,8 +842,9 @@ UMG 的布局有一半不在代码里：锚点、槽位对齐、内边距、行�
   的 `slot` 字段，供项目暖池按 slot 发现/复用多个编辑器；sidecar 用 `--slot <slot>` 或环境变量
   `AGENT_BRIDGE_SLOT` 显式路由到目标实例，未指定且多实例时仍报冲突（列出 slot 与路由方法），
   指定的 slot 不存在时返回明确错误；无 `slot` 字段的旧实例按 `slot-0` 兼容。
-- **工具契约测试**：`flowwright_extension/tests/test_tool_contract.py` 交叉校验 C++ 分发表、sidecar
-  与 `flowwright_unreal.bridge` 的工具清单/读写分类/change journal 接线，并对故意漂移的样例断言会报错；
+- **工具契约测试**：`flowwright_extension/tests/test_tool_contract.py` 交叉校验两个 C++ 模块的工具
+  注册（Editor 的 handler 表 + Runtime 的 `RegisterTool` 调用）、sidecar 与 `flowwright_unreal.bridge`
+  的工具清单/读写分类/change journal 接线，并对故意漂移的样例断言会报错；
   `test_sidecar_slot.py` 覆盖多 slot 路由。运行扩展测试需让 `flowwright_unreal` 可导入（GhostTown 的
   `.venv` 或设置 `PYTHONPATH` 指向 `flowwright-unreal` 仓库），例如
   `PYTHONPATH=<flowwright-unreal> python -m unittest discover -s flowwright_extension/tests -t flowwright_extension`。

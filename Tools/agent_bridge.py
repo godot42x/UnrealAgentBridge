@@ -76,7 +76,7 @@ def _warn_if_store_stub():
 _warn_if_store_stub()
 
 SERVER_NAME = "agent-bridge"
-SERVER_VERSION = "0.2.1"
+SERVER_VERSION = "0.3.0"
 PROTOCOL_VERSION = "2024-11-05"
 
 DEFAULT_PORT = 8731
@@ -1443,9 +1443,9 @@ def tool_definitions(enable_python=False):
                 "inputSchema": {"type": "object", "properties": {"backend": _backend_param()}},
             },
             {
-                "name": "pie_actors",
+                "name": "game_actors",
                 "description": (
-                    "在 PIE 世界里查找 Actor。class 按 UClass 名或类层次匹配（如 BreakableCrate / "
+                    "在当前游戏世界（PIE 或独立运行游戏）里查找 Actor。class 按 UClass 名或类层次匹配（如 BreakableCrate / "
                     "BP_BreakableCrate_C）；也可按 name/label/tag/near+radius 过滤；props 数组反射读取 UPROPERTY。"
                     "返回稳定 id（对象路径）、class、location/rotation/velocity/lifespan 与 properties。"
                 ),
@@ -1465,8 +1465,8 @@ def tool_definitions(enable_python=False):
                 },
             },
             {
-                "name": "pie_object",
-                "description": "读取 PIE 世界里单个 Actor 的详情与指定 UPROPERTY（actor 传 pie_actors 返回的 id/名字）。",
+                "name": "game_object",
+                "description": "读取当前游戏世界里单个 Actor 的详情与指定 UPROPERTY（actor 传 game_actors 返回的 id/名字）。",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -1478,9 +1478,9 @@ def tool_definitions(enable_python=False):
                 },
             },
             {
-                "name": "pie_components",
+                "name": "game_components",
                 "description": (
-                    "列出 PIE Actor 的所有组件及 Scene/SpringArm/Camera 关键属性（默认读当前玩家 Pawn）。"
+                    "列出当前游戏 Actor 的所有组件及 Scene/SpringArm/Camera 关键属性（默认读当前玩家 Pawn）。"
                     "props 可额外反射读取各组件上的 UPROPERTY；用于确认组件结构、背包/装备容器与武器状态。"
                 ),
                 "inputSchema": {
@@ -1495,8 +1495,8 @@ def tool_definitions(enable_python=False):
                 },
             },
             {
-                "name": "pie_exec",
-                "description": "在 PIE 世界的上下文里执行控制台命令（GEngine->Exec），返回输出。",
+                "name": "game_exec",
+                "description": "在当前游戏世界（PIE 或独立运行游戏）的上下文里执行控制台命令（GEngine->Exec），返回输出。",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -1507,9 +1507,9 @@ def tool_definitions(enable_python=False):
                 },
             },
             {
-                "name": "pie_trace",
+                "name": "game_trace",
                 "description": (
-                    "PIE 世界只读射线检测。未传 start 时从当前玩家相机位置与朝向出发；"
+                    "当前游戏世界（PIE 或独立运行游戏）只读射线检测。未传 start 时从当前玩家相机位置与朝向出发；"
                     "可按 end 或 direction+distance 指定终点。channel 支持 weapon/weapon_capsule/"
                     "visibility/camera/worldstatic/worlddynamic/pawn/physicsbody/interaction，默认 weapon；"
                     "传 profile 时改用 LineTraceMultiByProfile（会返回 Overlap 命中，anyHit/overlapHit）。"
@@ -1549,9 +1549,9 @@ def tool_definitions(enable_python=False):
                 },
             },
             {
-                "name": "pie_input",
+                "name": "game_input",
                 "description": (
-                    "向 PIE 玩家输入栈发送真实输入（APlayerController::InputKey / AddYawInput / AddPitchInput）。"
+                    "向当前游戏玩家输入栈发送真实输入（PIE 与独立运行游戏通用）（APlayerController::InputKey / AddYawInput / AddPitchInput）。"
                     "action: key_down/key_up/tap/hold（key 为 FKey 名，如 W/E/SpaceBar/LeftMouseButton，tap/hold 支持 duration_ms）；"
                     "release_all；look_delta（yaw/pitch 度）；look_at（target 或 actor，用视角输入转向并俯仰瞄准）；"
                     "teleport（location/rotation，供端到端场景布置，不替代真实拾取/瞄准/开火输入）。"
@@ -1575,9 +1575,9 @@ def tool_definitions(enable_python=False):
                 },
             },
             {
-                "name": "pie_input_bindings",
+                "name": "game_input_bindings",
                 "description": (
-                    "读取 PIE 玩家当前生效的 EnhancedInput 映射上下文、Action 与物理按键绑定；"
+                    "读取当前游戏玩家（PIE 或独立运行游戏）生效的 EnhancedInput 映射上下文、Action 与物理按键绑定；"
                     "可选 context 指定 IMC 资产长路径，额外导出该资产内的原始按键映射。"
                 ),
                 "inputSchema": {
@@ -1589,8 +1589,8 @@ def tool_definitions(enable_python=False):
                 },
             },
             {
-                "name": "pie_screenshot",
-                "description": "对当前编辑器/PIE 窗口做离屏截图并保存 PNG（不依赖桌面可见），返回绝对路径与尺寸。",
+                "name": "game_screenshot",
+                "description": "对当前游戏视口（PIE 或独立运行游戏）做离屏截图并保存 PNG（不依赖桌面可见），返回绝对路径与尺寸。",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -1603,14 +1603,14 @@ def tool_definitions(enable_python=False):
                         "h": {"type": "number"},
                         "include_overlay": {
                             "type": "boolean",
-                            "description": "true 时把 AgentBridge 全屏 overlay 合成进截图；默认 false（不含 overlay）",
+                            "description": "true 时把视口 HUD（AgentBridge 视口内 overlay）合成进截图；默认 false（不含 overlay）",
                         },
                         "backend": _backend_param(),
                     },
                 },
             },
             {
-                "name": "pie_reflect",
+                "name": "game_reflect",
                 "description": (
                     "通用 UObject 反射读取（只读）：按 objectPath / actor / subsystem 定位对象，"
                     "读取指定 UPROPERTY 或全部属性；嵌套 USTRUCT/数组按 depth 递归展开，对象引用返回路径。"
@@ -1629,9 +1629,9 @@ def tool_definitions(enable_python=False):
                 },
             },
             {
-                "name": "pie_object_json",
+                "name": "game_object_json",
                 "description": (
-                    "通用 UFUNCTION 调用：调用 PIE Actor 上的无参 UFUNCTION，要求返回 FString（JSON），并解析为对象。"
+                    "通用 UFUNCTION 调用：调用当前游戏 Actor 上的无参 UFUNCTION，要求返回 FString（JSON），并解析为对象。"
                 ),
                 "inputSchema": {
                     "type": "object",
@@ -1644,9 +1644,9 @@ def tool_definitions(enable_python=False):
                 },
             },
             {
-                "name": "pie_subsystem_json",
+                "name": "game_subsystem_json",
                 "description": (
-                    "通用 UFUNCTION 调用：调用 PIE 世界子系统上的无参 UFUNCTION（返回 FString JSON）并解析。"
+                    "通用 UFUNCTION 调用：调用当前游戏世界子系统上的无参 UFUNCTION（返回 FString JSON）并解析。"
                 ),
                 "inputSchema": {
                     "type": "object",
@@ -1754,17 +1754,17 @@ TOOL_TO_ENGINE = {
     "pie_start": "pie_start",
     "pie_stop": "pie_stop",
     "pie_state": "pie_state",
-    "pie_actors": "pie_actors",
-    "pie_object": "pie_object",
-    "pie_components": "pie_components",
-    "pie_exec": "pie_exec",
-    "pie_trace": "pie_trace",
-    "pie_input": "pie_input",
-    "pie_input_bindings": "pie_input_bindings",
-    "pie_screenshot": "pie_screenshot",
-    "pie_reflect": "pie_reflect",
-    "pie_object_json": "pie_object_json",
-    "pie_subsystem_json": "pie_subsystem_json",
+    "game_actors": "game_actors",
+    "game_object": "game_object",
+    "game_components": "game_components",
+    "game_exec": "game_exec",
+    "game_trace": "game_trace",
+    "game_input": "game_input",
+    "game_input_bindings": "game_input_bindings",
+    "game_screenshot": "game_screenshot",
+    "game_reflect": "game_reflect",
+    "game_object_json": "game_object_json",
+    "game_subsystem_json": "game_subsystem_json",
     "change_journal_begin": "change_journal_begin",
     "change_journal_report": "change_journal_report",
     "change_journal_end": "change_journal_end",
@@ -1779,17 +1779,17 @@ LIVE_ONLY_TOOLS = frozenset(
         "pie_start",
         "pie_stop",
         "pie_state",
-        "pie_actors",
-        "pie_object",
-        "pie_components",
-        "pie_exec",
-        "pie_trace",
-        "pie_input",
-        "pie_input_bindings",
-        "pie_screenshot",
-        "pie_reflect",
-        "pie_object_json",
-        "pie_subsystem_json",
+        "game_actors",
+        "game_object",
+        "game_components",
+        "game_exec",
+        "game_trace",
+        "game_input",
+        "game_input_bindings",
+        "game_screenshot",
+        "game_reflect",
+        "game_object_json",
+        "game_subsystem_json",
         "change_journal_begin",
         "change_journal_report",
         "change_journal_end",

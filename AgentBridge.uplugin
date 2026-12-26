@@ -1,9 +1,9 @@
 {
 	"FileVersion": 3,
 	"Version": 2,
-	"VersionName": "0.2.1",
+	"VersionName": "0.3.0",
 	"FriendlyName": "Agent Bridge",
-	"Description": "Editor-side tool endpoint for external coding agents. Exposes a narrow, local-only surface for data asset inspection and editing, usable both with the editor running and headless.",
+	"Description": "Local-only tool endpoint for external coding agents. Runtime module: HTTP endpoint, tool registry, game-world tools (game_*) and in-viewport overlay. Editor module: asset/widget/editor-UI tools, change journal, Python escape hatch, editor session control and desktop overlay.",
 	"Category": "Other",
 	"CreatedBy": "",
 	"CreatedByURL": "",
@@ -16,7 +16,12 @@
 	"Installed": false,
 	"Modules": [
 		{
-			"Name": "AgentBridge",
+			"Name": "AgentBridgeRuntime",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		},
+		{
+			"Name": "AgentBridgeEditor",
 			"Type": "Editor",
 			"LoadingPhase": "Default"
 		}

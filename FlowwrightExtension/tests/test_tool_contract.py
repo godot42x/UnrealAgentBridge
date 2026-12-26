@@ -27,18 +27,27 @@ def _load_sidecar():
     return module
 
 
+HANDLER_SOURCES = (
+    "Source/AgentBridgeEditor/Private/Bridge/AgentEditorTools.cpp",
+    "Source/AgentBridgeRuntime/Private/Bridge/AgentToolRegistry.cpp",
+    "Source/AgentBridgeRuntime/Private/World/AgentGameRuntime.cpp",
+    "Source/AgentBridgeRuntime/Private/Overlay/AgentOverlay.cpp",
+)
+
+
 def _cpp_handler_names() -> set[str]:
-    source = (REPO / "Source" / "AgentBridge" / "Private" / "Bridge" / "AgentToolDispatcher.cpp").read_text(
-        encoding="utf-8"
-    )
-    match = re.search(
-        r"static const TMap<FString, FToolHandler> Table = \{(.*?)\n\t\t\t\};",
-        source,
-        flags=re.DOTALL,
-    )
-    if not match:
-        raise AssertionError("C++ tool handler table not found")
-    return set(re.findall(r'TEXT\("([^"]+)"\), &Tool', match.group(1)))
+    """Collect every `TEXT("name"), &ToolXxx` registration across the two modules.
+
+    Editor tools live in a static handler table; runtime tools (core / game_* / overlay_*)
+    register one by one through AgentTools::RegisterTool. Both spell `TEXT("x"), &ToolFoo`.
+    """
+    names: set[str] = set()
+    for rel in HANDLER_SOURCES:
+        source = (REPO / rel).read_text(encoding="utf-8")
+        names |= set(re.findall(r'TEXT\("([^"]+)"\), &Tool', source))
+    if not names:
+        raise AssertionError("C++ tool handler registrations not found")
+    return names
 
 
 def contract_findings(
@@ -98,9 +107,9 @@ def mapped_vals(mapping: dict[str, str]) -> set[str]:
 class ToolContractTests(unittest.TestCase):
     REQUIRED_ARGS = {
         "editor_open_map": {"map"},
-        "pie_object": {"actor"},
-        "pie_exec": {"cmd"},
-        "pie_input": {"action"},
+        "game_object": {"actor"},
+        "game_exec": {"cmd"},
+        "game_input": {"action"},
     }
 
     @classmethod
@@ -126,21 +135,22 @@ class ToolContractTests(unittest.TestCase):
         self.assertEqual(self._findings(), [])
 
     def test_batch_subcalls_and_dryrun_are_wired_into_change_journal(self):
-        dispatcher = (
-            REPO / "Source" / "AgentBridge" / "Private" / "Bridge" / "AgentToolDispatcher.cpp"
+        registry = (
+            REPO / "Source" / "AgentBridgeRuntime" / "Private" / "Bridge" / "AgentToolRegistry.cpp"
+        ).read_text(encoding="utf-8")
+        editor_tools = (
+            REPO / "Source" / "AgentBridgeEditor" / "Private" / "Bridge" / "AgentEditorTools.cpp"
         ).read_text(encoding="utf-8")
         journal = (
-            REPO / "Source" / "AgentBridge" / "Private" / "Editor" / "AgentChangeJournal.cpp"
+            REPO / "Source" / "AgentBridgeEditor" / "Private" / "Editor" / "AgentChangeJournal.cpp"
         ).read_text(encoding="utf-8")
-        # ToolBatch dispatches sub-tools directly, so it must record each successful
-        # sub-call itself (the top-level Invoke only sees the batch wrapper).
-        batch_start = dispatcher.index("bool ToolBatch(")
-        batch_end = dispatcher.index("// ──", batch_start)
-        self.assertIn(
-            "AgentChangeJournal::RecordMutationForTool(SubTool, SubArgs)",
-            dispatcher[batch_start:batch_end],
-        )
-        self.assertIn("AgentChangeJournal::RecordMutationForTool(Tool, Args)", dispatcher)
+        # Runtime owns the registry: ToolBatch dispatches sub-tools directly, so it must notify
+        # the success observer for each successful sub-call (top-level Invoke sees only the batch
+        # wrapper). The editor module plugs the change journal in through that observer.
+        self.assertIn("NotifySuccess(SubTool, SubArgs)", registry)
+        self.assertIn("NotifySuccess(Tool, Args)", registry)
+        self.assertIn("AgentTools::AddSuccessObserver(", editor_tools)
+        self.assertIn("AgentChangeJournal::RecordMutationForTool(Tool, Args)", editor_tools)
         self.assertIn('TryGetBoolField(TEXT("dryRun")', journal)
         self.assertIn("unattributedMutations", journal)
         self.assertIn("mutatedTools", journal)
