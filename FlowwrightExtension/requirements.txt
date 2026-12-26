@@ -1,0 +1,4 @@
+# Python-side floors for the AgentBridge Flowwright extension.
+# The C++ plugin/sidecar versions are independent UE-side identifiers.
+flowwright>=0.4.1,<1
+flowwright-unreal>=0.1.1,<1

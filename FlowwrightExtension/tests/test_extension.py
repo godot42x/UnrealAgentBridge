@@ -24,6 +24,41 @@ from agent_bridge_flowwright.provider import AgentBridgeProvider
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class DependencyTests(unittest.TestCase):
+    def test_extension_requires_flowwright_041_and_middle_layer_011(self):
+        import re
+
+        import flowwright
+        import flowwright_unreal
+        from flowwright.api import API_VERSION, check_api_compatibility
+
+        requirements = (ROOT / "requirements.txt").read_text(encoding="utf-8")
+        floors = dict(re.findall(r"^(flowwright(?:-unreal)?)>=([0-9.]+),<1$", requirements, re.M))
+        self.assertEqual(floors.get("flowwright"), "0.4.1")
+        self.assertEqual(floors.get("flowwright-unreal"), "0.1.1")
+
+        def parts(value):
+            return tuple(int(part) for part in value.split("."))
+
+        self.assertGreaterEqual(parts(flowwright.__version__), parts("0.4.1"))
+        self.assertGreaterEqual(parts(flowwright_unreal.__version__), parts("0.1.1"))
+        self.assertEqual(API_VERSION, "5")
+        self.assertIsNone(check_api_compatibility("5", "5"))
+
+        manifest = json.loads(
+            (ROOT / "agent_bridge.extension.json").read_text(encoding="utf-8")
+        )
+        descriptor = json.loads(
+            (ROOT / "agent_bridge.provider.json").read_text(encoding="utf-8")
+        )
+        for doc in (manifest, descriptor):
+            self.assertEqual(doc["api_version"], "5")
+            self.assertEqual(doc["min_api_version"], "5")
+            self.assertIsNone(
+                check_api_compatibility(doc["api_version"], doc["min_api_version"])
+            )
+
+
 class ManifestTests(unittest.TestCase):
     def test_manifest_matches_registry_and_uses_unreal_provider(self):
         from flowwright.workspace import load_action_manifest

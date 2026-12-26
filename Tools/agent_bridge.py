@@ -76,7 +76,7 @@ def _warn_if_store_stub():
 _warn_if_store_stub()
 
 SERVER_NAME = "agent-bridge"
-SERVER_VERSION = "0.2.0"
+SERVER_VERSION = "0.2.1"
 PROTOCOL_VERSION = "2024-11-05"
 
 DEFAULT_PORT = 8731

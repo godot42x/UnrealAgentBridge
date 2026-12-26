@@ -92,10 +92,17 @@ MCP 协议只存在于 sidecar。引擎侧不知道 MCP 的存在，只提供一
 新 UE 项目在 workspace 的 `extensions.paths` 加入
 `<Project>/Plugins/AgentBridge/flowwright_extension/agent_bridge.extension.json` 即可加载。
 
+版本下限（随 0.4.1 收紧）：`flowwright>=0.4.1,<1` 且 `flowwright-unreal>=0.1.1,<1`。中间层
+0.1.1 才改为依赖 core 0.4.1，扩展在此之上提供 adapter/host profile/provider；manifest 的
+`api_version` / `min_api_version` 保持 `"5"`（0.4.1 是 additive 版本，API 未变）。
+`flowwright_extension/requirements.txt` 记录 Python 侧下限，`tests/test_extension.py`
+的 `DependencyTests` 会校验已安装 core/中间层版本满足该下限。
+
 扩展单测（需要 Flowwright 与 `flowwright-unreal` 可用）：
 
 ```bash
 cd flowwright_extension
+python -m pip install -r requirements.txt
 python -m unittest discover -s tests -t . -v
 ```
 
