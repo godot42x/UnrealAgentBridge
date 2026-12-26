@@ -2056,7 +2056,11 @@ namespace AgentGame
 		OutData->SetStringField(TEXT("path"), SavedPath);
 		OutData->SetNumberField(TEXT("width"), Size.X);
 		OutData->SetNumberField(TEXT("height"), Size.Y);
-		OutData->SetBoolField(TEXT("worldReady"), World->HasBegunPlay());
+		// pieRunning 是拆分前 pie_screenshot 的兼容字段（evidence.capture 的 schema 要求 boolean）：
+		// PIE 或独立运行的游戏世界已开始运行即为 true；worldReady 是同义的工作世界就绪标记。
+		const bool bRunning = World->HasBegunPlay();
+		OutData->SetBoolField(TEXT("pieRunning"), bRunning);
+		OutData->SetBoolField(TEXT("worldReady"), bRunning);
 		return true;
 	}
 
