@@ -89,15 +89,16 @@ journal calls, and dirty policy is adapter-owned.
 
 ## 3. Host and instance conventions
 
-`UnrealHostDriver` is generic; a bridge extension supplies a subclass or profile via
+`AgentBridgeHostDriver` is the host driver for the AgentBridge plugin. The generic
+`HostDriver` contract comes from `flowwright.hosting`. The driver's profile uses these
 class attributes:
 
 - `display_name`: human-readable bridge name used in conflict/readiness messages.
 - `instance_subdir`: project-relative directory containing instance files
-  (default `Saved/FlowwrightUnreal`; the extension chooses its own).
-- `instance_glob`: instance filename pattern (default `instance-*.json`).
-- `slot_arg_template`: Editor launch argument for a slot (empty means no slot flag); a
-  template like `-YourBridgeSlot={slot}` is formatted with `slot-N`.
+  (this extension uses `Saved/AgentBridge`).
+- `instance_glob`: instance filename pattern (`instance-*.json`).
+- `slot_arg_template`: Editor launch argument for a slot (empty means no slot flag); this
+  extension uses `-AgentBridgeSlot={slot}`, formatted with `slot-N`.
 - `health_path` / `invoke_path`: default endpoint paths when an instance omits them.
 - `engine_env_vars`: engine-root environment variables checked before project/props
   discovery.

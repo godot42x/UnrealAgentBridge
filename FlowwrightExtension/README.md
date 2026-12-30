@@ -8,6 +8,9 @@ The extension is part of AgentBridge rather than a separate middle-layer package
 provider, host driver, warm pool/reaper and `ue.*` Actions live directly in the
 `agent_bridge_flowwright` package and share AgentBridge's plugin/sidecar version.
 
+See `README.md` (§7, English) or `../Docs/zh_CN/FlowwrightExtension.md` (中文) for the
+overview and options, and `docs/bridge-protocol-v1.md` for the bridge protocol contract.
+
 ## Layout
 
 - `agent_bridge_flowwright/` — the extension implementation:

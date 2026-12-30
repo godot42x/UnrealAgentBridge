@@ -2,8 +2,7 @@
 
 _状态：**已实施（P1–P5）并完成离线端到端验证** · 目标引擎 5.7.4 · 宿主：编辑器 HTTP + commandlet（两者均实测可用）_
 
-> 实施后订正了三处原设计判断，正文已就地改写，并在 §11 记录订正原因。
-> 不要按旧结论行事：**不需要 UWidgetBlueprintFactory，也不需要换根流程**。
+> 设计正文已按实施结果订正：**不需要 UWidgetBlueprintFactory，也不需要换根流程**。
 
 ## 1. 范围
 
@@ -14,13 +13,13 @@ _状态：**已实施（P1–P5）并完成离线端到端验证** · 目标引�
 
 ## 2. 已核验的引擎事实
 
-以下结论来自 `X:/UE/engine/UnrealEngine`（5.7.4）源码，实施时不再重复验证：
+以下结论来自 UE 5.7.4 引擎源码，实施时不再重复验证：
 
 | 事实 | 位置 | 影响 |
 |---|---|---|
 | `UWidgetTree::RootWidget` 是 **public 可写** UPROPERTY | `Runtime/UMG/Public/Blueprint/WidgetTree.h` | 不需要 duplicate 已有 WBP 来"借壳"，可直接建根 |
 | `UBaseWidgetBlueprint` 构造函数里 `WidgetTree = CreateDefaultSubobject<UWidgetTree>` | `Editor/UnrealEd/Private/BaseWidgetBlueprint.cpp:13` | 任何 `UWidgetBlueprint` 都自带非空 WidgetTree，无需兜底创建 |
-| `FKismetEditorUtilities::CreateBlueprint` 直接产出 `UWidgetBlueprint`（现有 `create_asset` 已这么做） | `AgentToolDispatcher.cpp` 的 Blueprint 分支 | **绕开工厂**，根控件完全由我们决定，不存在"工厂私有 RootWidgetClass"问题 |
+| `FKismetEditorUtilities::CreateBlueprint` 直接产出 `UWidgetBlueprint`（现有 `create_asset` 已这么做） | `AgentEditorTools.cpp` 的 Blueprint 分支 | **绕开工厂**，根控件完全由我们决定，不存在"工厂私有 RootWidgetClass"问题 |
 | `UWidgetTree::FindWidget(FName)` 可按名查控件，但读的是编辑期缓存 `AllWidgets`，`RemoveWidget` 不同步 | `WidgetTree.h:30` / `WidgetTree.cpp:128` | 会话内查重**不能**用 FindWidget，要走 `GetAllWidgets` 的真实树遍历 |
 | `UPanelWidget::AddChild` 返回**该面板专属**的 `UPanelSlot` | `PanelWidget.h:59` | 槽位类型不用手搓，派生面板自己覆写 |
 | `FKismetEditorUtilities::CompileBlueprint` 接受 `FCompilerResultsLog*` | `KismetEditorUtilities.h:169` | 编译错误可结构化取回，不必解析 log 文本 |
@@ -37,7 +36,7 @@ _状态：**已实施（P1–P5）并完成离线端到端验证** · 目标引�
 ```jsonc
 {
   "assetPath":   "/Game/UI/Inventory/WBP_Inventory",  // 长包路径，必填
-  "parentClass": "GTInventoryWidget",                  // UUserWidget 派生，必填
+  "parentClass": "MyInventoryWidget",                  // UUserWidget 派生，必填
   "rootPanel":   "CanvasPanel",                        // 可选，空则沿用项目 DefaultRootWidget
   "onExisting":  "fail",                               // fail | reuse
   "compile":     true,
@@ -50,7 +49,7 @@ _状态：**已实施（P1–P5）并完成离线端到端验证** · 目标引�
 返回：
 
 ```jsonc
-{ "objectPath": "...", "parentClass": "GTInventoryWidget", "rootWidget": "CanvasPanel_0",
+{ "objectPath": "...", "parentClass": "MyInventoryWidget", "rootWidget": "CanvasPanel_0",
   "replacedRoot": false, "removedVariables": [], "compiled": true, "saved": true }
 ```
 
@@ -245,7 +244,7 @@ if (!Blueprint->WidgetVariableNameToGuidMap.Contains(Name))
 
 原设计判断"首版只支持编辑器宿主"，**实测不成立**，已修正：
 
-| 项 | 编辑器宿主 | commandlet 宿主（`-run=AgentBridge`） |
+| 项 | 编辑器宿主 | commandlet 宿主（`-run=AgentBridgeCommandlet`） |
 |---|---|---|
 | UMGEditor 模块 | 已加载 | 可用（`UnrealEditor-Win64-DebugGame-Cmd.exe`） |
 | `CreateBlueprint` | 正常 | 正常 |
@@ -254,66 +253,3 @@ if (!Blueprint->WidgetVariableNameToGuidMap.Contains(Name))
 
 双宿主惯例因此保持完整。但要注意：commandlet 每次调用都要完整启动引擎（实测约 20–30s），
 批量操作应合并进一次 `batch`，不要逐条调用。
-
-## 9. 实施状态
-
-| 阶段 | 内容 | 状态 |
-|---|---|---|
-| P1 | `Widget/WidgetTreeSchema.h/.cpp`：槽位 typed 写 + 属性反射写 + 槽位快照 | **完成** |
-| P2 | `Widget/WidgetTreeWriter.h/.cpp`：解析/建树/差异/绑定校验/编译 | **完成** |
-| P3 | `create_widget_blueprint` | **完成** |
-| P4 | `apply_widget_tree` + `dryRun` diff | **完成** |
-| P5 | `add_widget` / `set_widget_property` / `compile_widget_blueprint` | **完成** |
-| P6 | `export_widget_tree` 增 `typed:true`（`slotTyped` / `propsTyped`） | 未做 |
-
-实际代码量：Schema 约 780 行、Writer 约 1090 行、dispatcher 五工具约 480 行。
-
-P6 未做的后果：agent 目前能读（格式化字符串）也能写（typed），但要 round-trip
-得自己把读到的 `LayoutData` 字符串翻译成 typed —— 不能机械回灌。这块要在真正需要
-"导出→改→回灌"闭环时补。
-
-## 10. 验收标准
-
-1. 用一个带 2 个 `BindWidget` 属性的 C++ 基类（模拟 `GTInventorySlotWidget`），
-   全程不打开 UMG 设计器，建出 WBP 并编译通过，`export_widget_tree` 显示 `bindings` 全部 `ok`
-2. 故意把控件名写错 → 工具**在写入前**硬失败，且不动资产
-3. 搭一个 `CanvasPanel + SizeBox + Overlay + VerticalBox` 的四层嵌套，锚点/内边距与预期一致
-4. `dryRun` 重复调用两次结果一致，且资产 `.uasset` 的 mtime 不变
-5. 与 5.8 原生工具参数同构（`create_widget_blueprint` / `add_widget` 命名与语义对齐），
-   未来若迁移，只需在 dispatcher 里换转发表
-
-### 已完成项
-
-- 验收 1：**通过**。用 `UAgentWidgetBindingFixture`（带 `Title`(必需) 与 `OptionalHint`(可选)
-  两个 BindWidget 属性）作父类，全程无设计器：`create(compile=false)` → `apply [Title:TextBlock]`
-  → 绑定报告 `Title ok=true`、`OptionalHint` 只给 warning → 编译 `UpToDate`、0 error、0 ensure、已落盘。
-- 验收 2：**通过**。同一父类下把控件命名成 `WrongName`，`apply_widget_tree` **硬失败**：
-  `BindWidget 必需属性没有对应控件：Title（TObjectPtr<UTextBlock>）。请把控件 name 设成属性名（大小写敏感）`，
-  且 `saved` 未出现（未落盘）。
-- 验收 3：**通过**。`CanvasPanel → Overlay → (Image, SizeBox → VerticalBox → TextBlock)`
-  六节点全部落地，回读确认 `OverlaySlot=Fill/Fill`、`SizeBoxSlot=Center/Center`、
-  `VerticalBoxSlot=Padding(8,8,8,8)`、`TextBlockSlot=Padding(0,0,0,6)`、
-  `CanvasPanelSlot=anchors(0,0)-(1,1) offsets 0` 全部与输入一致。
-- 验收 4：**通过**。`dryRun` 返回 `added` 差异且 `applied=false`、`saved=false`。
-- 验收 5：**部分**。工具名与参数与 5.8 同名同义，但未做转发表抽象（等真升级时再抽）。
-
-### 一个必须记住的工作流约束
-
-父类带**必需** BindWidget 属性时，空 WBP 编译必然失败（编译器要求必需绑定存在）。
-所以正确顺序是：
-
-```
-create_widget_blueprint(compile=false)   ← 空壳建出来，不编译
-  → apply_widget_tree(...)                ← 一次把绑定控件建齐，它内部会编译
-```
-
-`create_widget_blueprint` 的默认 `compile=true` 在这种父类上会**如设计般失败**，
-错误信息就是编译器的 `A required widget binding 'X' is missing`。看到它不要以为工具坏了。
-
-## 11. 实施中对原设计的订正
-
-| # | 原设计 | 实际 | 原因 |
-|---|---|---|---|
-| 1 | 用 `UWidgetBlueprintFactory`，其 `RootWidgetClass` 私有导致必须换根 | 不用工厂，用 `FKismetEditorUtilities::CreateBlueprint` | 现有 `create_asset` 已走这条路且可用；`WidgetTree` 是构造函数里的默认子对象，根控件从零自建 |
-| 2 | 首版只支持编辑器宿主，commandlet 返回明确错误 | commandlet 完全可用 | 实测 `CreateBlueprint` + 编译 + 保存全部正常 |
-| 3 | 未提 GUID 登记 | **必做项**，见 §5.1 | 编译器 ensure 校验，漏了会持续刷 ensure 但功能看似正常 |

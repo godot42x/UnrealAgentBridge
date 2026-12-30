@@ -108,7 +108,6 @@ class BridgeContractTests(unittest.TestCase):
 
     def test_adapter_registry_accepts_registration(self):
         from agent_bridge_flowwright.bridge import (
-            AgentBridgeAdapter,
             BridgeError,
             UnrealBridgeAdapter,
         )
