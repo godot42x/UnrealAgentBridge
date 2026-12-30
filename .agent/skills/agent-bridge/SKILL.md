@@ -23,7 +23,8 @@ sidecar 也没有端口环境变量。
 `<Project>/Saved/AgentBridge/instance-<pid>.json` 并每 5 秒刷新心跳。sidecar 按
 **工程绝对路径**匹配——端口是自动挑的，重启可能变，不能当身份。
 同一工程开了两个编辑器时**拒绝自动选择**（两份资产内存会互相覆盖），
-`status` 会报冲突并列出各实例 PID，需要让用户关掉一个。
+`status` 会报冲突并列出各实例 PID 与 slot。处理方式：用 `--slot <slot>` 或环境变量
+`AGENT_BRIDGE_SLOT=<slot>` 显式路由到目标实例；或让用户关掉多余实例（先保存）。
 
 **先调 `help`**：它按运行时真实状态输出当前项目、后端、端口、构建目标、
 推荐调用顺序和常见坑。比读静态文档准。
@@ -101,9 +102,17 @@ run_batch {calls:[
 | `list_row_structs` | 列可用的 DataTable 行结构 | — |
 | `export_asset` | 导出资产为 JSON | `objectPath`、`filterMeta` |
 | `import_asset` | 导入 JSON 回资产 | `objectPath`、`json`、**`dryRun`** |
+| `set_object_property` | 改单个属性（不覆盖整对象） | `objectPath`、`property`、`mode`、`value`、`dryRun` |
 | `create_asset` | 新建资产 | `assetPath`、`assetType`、`rowStruct`/`assetClass` |
 | `export_widget_tree` | 导出 WBP 控件树 + 槽位布局 | `objectPath` |
+| `create_widget_blueprint` | 新建 WBP（父类带必需 BindWidget 时传 `compile=false`） | `assetPath`、`parentClass`、`rootPanel` |
+| `apply_widget_tree` | 声明式控件树合并（默认 `dryRun=true`，编译失败不落盘） | `objectPath`、`tree`、`dryRun` |
+| `add_widget` / `set_widget_property` | 单节点追加 / 改属性与槽位 | `objectPath`、`name` / `widget` |
+| `compile_widget_blueprint` | 编译 WBP + BindWidget 绑定报告 | `objectPath` |
 | `find_blueprints` | 按基类找派生蓝图 | `baseClass`、`widgetOnly` |
+| `editor_open_map`、`pie_start` / `pie_stop` / `pie_state` | 编辑器会话与 PIE 控制（live-only） | `map` |
+| `game_*`（`game_actors` / `game_object` / `game_components` / `game_exec` / `game_trace` / `game_input` / `game_screenshot` / `game_reflect` 等） | 观察与驱动 PIE / 游戏世界（live-only） | 见 `help` |
+| `change_journal_*`、`overlay_*` | 测试脏改动归类 / overlay 状态与控制（live-only） | `scope`、`enabled` |
 | `hot_reload` | 编译 C++ | `wait`、`target`、`config` |
 | `hot_reload_status` | Live Coding 状态轮询 | — |
 | `run_batch` | 多个调用合并成一次请求 | `calls` |
@@ -144,7 +153,7 @@ run_batch {calls:[
 |---|---|---|
 | 每次调用都很慢 | 编辑器没开，静默走了离线 | 开编辑器（**无需任何启动参数**，插件启用即监听 8731） |
 | 编辑器刚开就调很慢 | 端点还没绑好（实测 16~28s） | 等 `curl /agent/health` 返回 `{"ok":true}` |
-| `status` 报「N 个实例，拒绝自动选择」 | 同一工程开了多个编辑器 | 让用户关掉多余的（先保存），或用 `close_editor {save:true}` |
+| `status` 报「N 个实例，拒绝自动选择」 | 同一工程开了多个编辑器 | 用 `--slot <slot>` / `AGENT_BRIDGE_SLOT` 显式路由；或让用户关掉多余的（先保存），或用 `close_editor {save:true}` |
 | 日志报「启动自检失败」 | 该端口存在重复绑定，请求被别的进程接走 | `netstat -ano \| findstr :8731` 查占用者 |
 | `create_asset` 报找不到类 | 新增的 USTRUCT 没编译进进程 | 关编辑器 → `hot_reload` → 重开 |
 | `run_python` 工具看不见 | sidecar 门禁没开 | `AGENT_BRIDGE_ENABLE_PYTHON=1` |

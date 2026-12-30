@@ -798,8 +798,7 @@ def build(config, args):
             data["uhtHint"] = (
                 "UHT 报 0 files written。若本次改了含 UCLASS/USTRUCT/UENUM 的头文件，"
                 "说明反射层没重新生成——需要清空 Intermediate/Build/Win64/UnrealEditor/Inc/<Module>/UHT "
-                "再编译（见 .agent/skills/unreal-build-diagnostics §3.1）。"
-                "若只改了 .cpp，这是正常现象。")
+                "再编译。若只改了 .cpp，这是正常现象。")
     if error_lines:
         data["errors"] = error_lines[:30]
         if len(error_lines) > 30:
