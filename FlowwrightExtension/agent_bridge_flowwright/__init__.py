@@ -1,8 +1,9 @@
 """AgentBridge implementation of the Flowwright Unreal extension.
 
-The generic provider/host/Action middle layer lives in the ``flowwright-unreal``
-package/repository. This package depends on that middle layer and supplies AgentBridge's
-bridge adapter, host profile, provider factory and extension manifest.
+The extension owns its Unreal Editor host driver, warm pool/reaper, provider and
+``ue.*`` Action registry together with the AgentBridge adapter/transport used to
+talk to the project-local plugin and sidecar. There is no separate middle-layer
+package or version: everything here ships as part of AgentBridge.
 """
 
 from __future__ import annotations

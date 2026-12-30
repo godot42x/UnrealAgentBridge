@@ -3,9 +3,9 @@
   "schema": "flowwright.provider/v1",
   "id": "unreal",
   "title": "Unreal Editor provider (AgentBridge)",
-  "description": "AgentBridge implementation of the Flowwright Unreal provider over the generic flowwright-unreal middle layer: live GUI Editor/PIE sessions via HostManager (adopt existing editor or launch with explicit allow_launch; external editors are never stopped), warm Editor pool with reset and idle eviction, change-journal dirty-safe close, screenshot evidence, and headless Automation regression. Transport uses the project-local AgentBridge plugin and sidecar for UE < 5.8.",
-  "api_version": "5",
-  "min_api_version": "5",
+  "description": "AgentBridge implementation of the Flowwright Unreal provider: live GUI Editor/PIE sessions via HostManager (adopt existing editor or launch with explicit allow_launch; external editors are never stopped), warm Editor pool with reset and idle eviction, change-journal dirty-safe close, screenshot evidence, and headless Automation regression. Transport uses the project-local AgentBridge plugin and sidecar for UE < 5.8.",
+  "api_version": "6",
+  "min_api_version": "6",
   "capabilities": [
     "unreal",
     "headless_automation",

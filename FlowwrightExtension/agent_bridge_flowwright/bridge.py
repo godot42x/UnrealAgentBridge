@@ -1,10 +1,8 @@
-"""AgentBridge Flowwright bridge adapter and transport.
+"""Bridge contracts, AgentBridge adapter and transport for the Flowwright extension.
 
-This package implements the Flowwright extension side of AgentBridge: it adapts the
-project-local Unreal plugin (``<project>/Plugins/AgentBridge``) and its zero-dependency
-stdio sidecar to the generic ``flowwright_unreal`` middle-layer contracts
-(``UnrealBridgeAdapter`` / ``UnrealBridgeClient``). The generic middle layer knows
-nothing about AgentBridge; this extension depends on it, not the other way around.
+The extension owns both sides of the bridge contract: the small client/adapter
+protocol used by the provider and Actions, and the AgentBridge implementation that
+talks to the project-local plugin (HTTP ``/agent/invoke``) and its stdio sidecar.
 """
 
 from __future__ import annotations
@@ -16,16 +14,210 @@ import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any, Mapping
-
-from flowwright_unreal.bridge import (
-    BridgeError,
-    READ_ONLY_TOOLS,
-    UnrealBridgeClient,
-    register_adapter,
-)
+from typing import Any, Callable, Mapping, Protocol, runtime_checkable
 
 from . import __version__
+
+
+BRIDGE_PROTOCOL_VERSION = "1"
+
+# Flowwright Unreal bridge protocol v1 tool vocabulary. Adapters translate these
+# protocol operations onto their backend (for example an HTTP/MCP bridge).
+READ_ONLY_TOOLS = frozenset({"status", "editor_state"})
+LIVE_TOOLS = frozenset(
+    {
+        "editor_open_map",
+        "pie_state",
+        "pie_start",
+        "pie_stop",
+        "game_actors",
+        "game_components",
+        "game_object",
+        "game_reflect",
+        "game_exec",
+        "game_trace",
+        "game_screenshot",
+        "game_input",
+        "game_input_bindings",
+    }
+)
+CHANGE_JOURNAL_TOOLS = frozenset(
+    {
+        "change_journal_begin",
+        "change_journal_end",
+        "change_journal_report",
+        "change_journal_discard_test_changes",
+    }
+)
+BRIDGE_TOOL_NAMES = READ_ONLY_TOOLS | LIVE_TOOLS | CHANGE_JOURNAL_TOOLS
+
+# Tools that can mutate on-disk assets, editor source/DLL state, or run arbitrary
+# write-capable code. A session with ``asset_policy="read_only"`` rejects these
+# before they reach the bridge (including batch wrappers and Python/exec escape
+# hatches, which cannot prove their target is read-only).
+WRITE_TOOLS = frozenset(
+    {
+        "create_asset",
+        "import_asset",
+        "set_object_property",
+        "create_widget_blueprint",
+        "apply_widget_tree",
+        "add_widget",
+        "set_widget_property",
+        "compile_widget_blueprint",
+        "hot_reload",
+        "run_batch",
+        "run_python",
+        "editor_exec",
+        "close_editor",
+    }
+)
+
+
+class BridgeError(RuntimeError):
+    """A bridge transport or protocol failure (connection, timeout, bad envelope)."""
+
+
+class BridgeToolError(BridgeError):
+    """The bridge answered with ok=false for a tool call."""
+
+    def __init__(self, tool: str, message: str) -> None:
+        self.tool = tool
+        self.message = message
+        super().__init__(f"Unreal bridge tool {tool!r} failed: {message}")
+
+
+@runtime_checkable
+class UnrealBridgeClient(Protocol):
+    """Minimal live bridge client used by the provider and Actions."""
+
+    def call(
+        self,
+        tool: str,
+        arguments: Mapping[str, Any] | None = None,
+        *,
+        timeout_s: float = 120.0,
+    ) -> dict[str, Any]:
+        """Invoke a bridge tool and return the normalized envelope.
+
+        Envelope keys: ``ok`` (bool), ``data`` (dict), ``error`` (str), ``logs``
+        (list[str]). Implementations must raise :class:`BridgeError` on transport
+        failures and may return ``ok=false`` for tool-level failures.
+        """
+        ...
+
+
+@runtime_checkable
+class UnrealBridgeAdapter(Protocol):
+    """Bridge-specific policy: validation, host driver, client and dirty guard."""
+
+    name: str
+
+    def validate_project(self, project_root: Path) -> None:
+        """Raise a configuration error if the bridge cannot serve this project."""
+
+    def create_host_driver(self, project_root: Path, **kwargs: Any) -> Any:
+        """Return the HostDriver responsible for this bridge's Editor instances."""
+
+    def client_for_endpoint(self, endpoint: str) -> UnrealBridgeClient:
+        """Create a live client bound to one validated Editor endpoint."""
+
+    def call_readonly(
+        self,
+        *,
+        project_root: Path,
+        tool: str,
+        arguments: Mapping[str, Any] | None = None,
+        timeout_s: int = 60,
+    ) -> dict[str, Any]:
+        """Call a read-only bridge tool without requiring a live endpoint."""
+
+    def dirty_guard(self, record: Any) -> str | tuple[str, bool] | None:
+        """Return a pre-stop refusal reason for an owned Editor, or None."""
+
+
+def live_client_for_session(session: Mapping[str, Any] | None) -> Any | None:
+    """Resolve the injectable live bridge client from a provider session.
+
+    Tests may inject ``session['live_client']``; the provider stores the resolved
+    adapter client as ``session['bridge_client']``. A session that only carries the
+    HostManager ``endpoint`` falls back to the HTTP ``/agent/invoke`` client.
+    """
+    if not isinstance(session, Mapping):
+        return None
+    injected = session.get("live_client")
+    if injected is not None:
+        if not callable(getattr(injected, "call", None)):
+            raise BridgeError(
+                "session.live_client must provide call(tool, arguments, timeout_s=...)"
+            )
+        return injected
+    client = session.get("bridge_client")
+    if client is not None:
+        if not callable(getattr(client, "call", None)):
+            raise BridgeError(
+                "session.bridge_client must provide call(tool, arguments, timeout_s=...)"
+            )
+        return client
+    endpoint = session.get("endpoint")
+    if not endpoint:
+        return None
+    return HttpLiveClient(str(endpoint))
+
+
+_ADAPTER_FACTORIES: dict[str, Callable[[], UnrealBridgeAdapter]] = {}
+
+
+def register_adapter(name: str, factory: Callable[[], UnrealBridgeAdapter]) -> None:
+    """Register a bridge adapter factory under a stable name."""
+    key = str(name).strip().lower()
+    if not key:
+        raise ValueError("bridge adapter name must be non-empty")
+    if not callable(factory):
+        raise TypeError("bridge adapter factory must be callable")
+    _ADAPTER_FACTORIES[key] = factory
+
+
+def get_adapter(name: str) -> UnrealBridgeAdapter:
+    """Instantiate a registered bridge adapter by name."""
+    key = str(name or "").strip().lower()
+    if not key:
+        raise ValueError("bridge adapter name must be non-empty")
+    factory = _ADAPTER_FACTORIES.get(key)
+    if factory is None:
+        registered = ", ".join(sorted(_ADAPTER_FACTORIES)) or "(none)"
+        raise ValueError(
+            f"unknown Unreal bridge adapter: {name!r}; registered adapters: {registered}"
+        )
+    adapter = factory()
+    if not isinstance(adapter, UnrealBridgeAdapter):
+        raise TypeError(f"bridge adapter factory {name!r} returned an invalid adapter")
+    return adapter
+
+
+def available_adapters() -> tuple[str, ...]:
+    return tuple(sorted(_ADAPTER_FACTORIES))
+
+
+def unwrap_bridge_result(
+    tool: str, result: Any
+) -> dict[str, Any]:
+    """Validate a bridge envelope and return its data payload.
+
+    Raises :class:`BridgeError` for a malformed result and :class:`BridgeToolError`
+    when the bridge reported ``ok=false``.
+    """
+    if not isinstance(result, dict):
+        raise BridgeError(f"Unreal bridge tool {tool!r} returned a non-object response")
+    if not result.get("ok"):
+        raise BridgeToolError(tool, str(result.get("error") or "unknown bridge failure"))
+    data = result.get("data")
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        raise BridgeError(f"Unreal bridge tool {tool!r} returned non-object data")
+    return dict(data)
+
 
 _BACKEND_PATTERN = re.compile(r"后端:\s*([A-Za-z0-9_-]+)")
 
@@ -248,27 +440,6 @@ class HttpLiveClient:
             arguments=arguments,
             timeout_s=timeout_s,
         )
-
-
-def live_client_for_session(session: Mapping[str, Any] | None) -> Any | None:
-    """Resolve the injectable live client for an AgentBridge provider session.
-
-    Tests inject ``live_client``; generic providers may store ``bridge_client``.
-    Production sessions fall back to the endpoint returned by HostManager.
-    """
-    if not isinstance(session, Mapping):
-        return None
-    client = session.get("live_client") or session.get("bridge_client")
-    if client is not None:
-        if not callable(getattr(client, "call", None)):
-            raise AgentBridgeTransportError(
-                "session live client must provide call(tool, arguments, timeout_s=...)"
-            )
-        return client
-    endpoint = session.get("endpoint")
-    if not endpoint:
-        return None
-    return HttpLiveClient(str(endpoint))
 
 
 JOURNAL_POLICIES = ("strict", "warn", "off")

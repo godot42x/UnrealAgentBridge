@@ -8,9 +8,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from flowwright.hosting import HostRecord
-from flowwright_unreal.actions import editor
-from flowwright_unreal.bridge import BridgeToolError, unwrap_bridge_result
-from flowwright_unreal.host import UnrealHostDriver
+from agent_bridge_flowwright.actions import editor
+from agent_bridge_flowwright.bridge import BridgeToolError, unwrap_bridge_result
 
 from agent_bridge_flowwright.bridge import (
     AgentBridgeAdapter,
@@ -25,25 +24,22 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class DependencyTests(unittest.TestCase):
-    def test_extension_requires_flowwright_041_and_middle_layer_011(self):
+    def test_extension_requires_flowwright_042(self):
         import re
 
         import flowwright
-        import flowwright_unreal
         from flowwright.api import API_VERSION, check_api_compatibility
 
         requirements = (ROOT / "requirements.txt").read_text(encoding="utf-8")
-        floors = dict(re.findall(r"^(flowwright(?:-unreal)?)>=([0-9.]+),<1$", requirements, re.M))
-        self.assertEqual(floors.get("flowwright"), "0.4.1")
-        self.assertEqual(floors.get("flowwright-unreal"), "0.1.1")
+        floors = dict(re.findall(r"^([a-z0-9-]+)>=([0-9.]+),<1$", requirements, re.M))
+        self.assertEqual(floors, {"flowwright": "0.4.2"})
 
         def parts(value):
             return tuple(int(part) for part in value.split("."))
 
-        self.assertGreaterEqual(parts(flowwright.__version__), parts("0.4.1"))
-        self.assertGreaterEqual(parts(flowwright_unreal.__version__), parts("0.1.1"))
-        self.assertEqual(API_VERSION, "5")
-        self.assertIsNone(check_api_compatibility("5", "5"))
+        self.assertGreaterEqual(parts(flowwright.__version__), parts("0.4.2"))
+        self.assertEqual(API_VERSION, "6")
+        self.assertIsNone(check_api_compatibility("6", "6"))
 
         manifest = json.loads(
             (ROOT / "agent_bridge.extension.json").read_text(encoding="utf-8")
@@ -52,8 +48,8 @@ class DependencyTests(unittest.TestCase):
             (ROOT / "agent_bridge.provider.json").read_text(encoding="utf-8")
         )
         for doc in (manifest, descriptor):
-            self.assertEqual(doc["api_version"], "5")
-            self.assertEqual(doc["min_api_version"], "5")
+            self.assertEqual(doc["api_version"], "6")
+            self.assertEqual(doc["min_api_version"], "6")
             self.assertIsNone(
                 check_api_compatibility(doc["api_version"], doc["min_api_version"])
             )
@@ -71,6 +67,7 @@ class ManifestTests(unittest.TestCase):
             [row["name"] for row in snapshot["actions"]],
             [row["name"] for row in catalog.actions.values()],
         )
+        self.assertEqual(snapshot["registry_version"], catalog.registry_version)
         for row in snapshot["actions"]:
             self.assertIn("unreal", row["providers"], row["name"])
             self.assertIn("ue.", row["name"])
@@ -111,8 +108,8 @@ class BridgeTests(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 adapter.validate_project(root)
 
-    def test_adapter_is_registered_in_middle_layer_registry(self):
-        from flowwright_unreal.bridge import available_adapters, get_adapter
+    def test_adapter_is_registered(self):
+        from agent_bridge_flowwright.bridge import available_adapters, get_adapter
 
         self.assertIn("agent_bridge", available_adapters())
         self.assertIsInstance(get_adapter("agent_bridge"), AgentBridgeAdapter)
@@ -362,7 +359,7 @@ class HostDiscoveryTests(unittest.TestCase):
             utcnow=lambda: self.now,
             enable_dirty_guard=False,
         )
-        self.assertIsInstance(self.driver, UnrealHostDriver)
+        self.assertIsInstance(self.driver, AgentBridgeHostDriver)
 
     def write_instance(self, pid: int, port: int, slot: str = "") -> None:
         document = {

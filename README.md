@@ -4,11 +4,12 @@
 
 > **仓库定位**：本插件是独立 Git 仓库（`github.com/godot42x/UnrealAgentBridge`），以 UE 项目插件的形式安装到
 > `<Project>/Plugins/AgentBridge`。插件本体（C++ + sidecar）只通过 UE Editor API 和窄 JSON/MCP 端点
-> 提供服务，不依赖 Flowwright core、`flowwright-unreal` 或任何特定游戏模块。
-> 同时，本仓库在 `FlowwrightExtension/` 实现 **Flowwright Unreal 扩展**：它依赖通用中间层
-> `flowwright-unreal`，而不是反过来被中间层引用；依赖方向是 AgentBridge → flowwright-unreal
-> → flowwright core。仓库/产品名已改为 **UnrealAgentBridge**（它专属于 UE），插件/模块/路径等
-> 技术标识保持 `AgentBridge`；完整关系与命名决策见 `flowwright-unreal/docs/relationships.md`。
+> 提供服务，不依赖 Flowwright core 或任何特定游戏模块。
+> 同时，本仓库在 `FlowwrightExtension/` 内置可选的 **Flowwright Unreal 扩展**（实现直接放在
+> `FlowwrightExtension/agent_bridge_flowwright/`，与插件/sidecar 同仓同版本，不再有独立的
+> 中间层包或版本号）：只有接入 Flowwright 的
+> 项目才加载这部分。仓库/产品名已改为 **UnrealAgentBridge**（它专属于 UE），插件/模块/路径等
+> 技术标识保持 `AgentBridge`；完整关系与命名决策见 `FlowwrightExtension/README.md`。
 
 ## harness 怎么知道该怎么调
 
@@ -104,24 +105,26 @@ Runtime 模块在编辑器宿主默认启动 HTTP 端点、在游戏宿主（`-g
 | 路径 | 作用 |
 |---|---|
 | `FlowwrightExtension/agent_bridge.extension.json` | Flowwright extension manifest（id `agent_bridge`，provider id `unreal`） |
-| `FlowwrightExtension/agent_bridge_flowwright/bridge.py` | `AgentBridgeAdapter`：sidecar 校验、HTTP `/agent/invoke`、readonly MCP、dirty guard |
+| `FlowwrightExtension/agent_bridge_flowwright/bridge.py` | 协议常量 + `AgentBridgeAdapter`：sidecar 校验、HTTP `/agent/invoke`、readonly MCP、dirty guard |
 | `FlowwrightExtension/agent_bridge_flowwright/host.py` | `AgentBridgeHostDriver`：`Saved/AgentBridge` 实例发现、`-AgentBridgeSlot`、`AGENT_BRIDGE_ENGINE` |
-| `FlowwrightExtension/agent_bridge_flowwright/provider.py` | `AgentBridgeProvider(UnrealProvider)`，注入 adapter 并指定 reaper driver |
-| `FlowwrightExtension/agent_bridge_flowwright/actions.py` | 复用 `flowwright_unreal.actions.registry.create_registry` |
+| `FlowwrightExtension/agent_bridge_flowwright/provider.py` | `AgentBridgeProvider`：Editor 生命周期、asset policy、reset、change journal、evidence、reaper 接线 |
+| `FlowwrightExtension/agent_bridge_flowwright/pool.py` | warm Editor 池状态/清理与后台 idle reaper |
+| `FlowwrightExtension/agent_bridge_flowwright/actions/` | `ue.*` Action registry 与 22 个 Action |
 | `FlowwrightExtension/agent_bridge.provider.json` / `unreal.actions.json` | provider descriptor 与 `ue.*` Action 快照 |
 
-依赖关系：`AgentBridge` 扩展 → `flowwright-unreal`（通用 UE 中间层）→ `flowwright` core。
-`flowwright-unreal` 不引用本仓库，也不包含 AgentBridge 的 adapter、路径或 provider 工厂。
+依赖关系：`AgentBridge` 插件/sidecar 与 `FlowwrightExtension/agent_bridge_flowwright` 同仓一体；
+扩展只依赖 `flowwright` core（0.4.2 / API 6）。
 新 UE 项目在 workspace 的 `extensions.paths` 加入
-`<Project>/Plugins/AgentBridge/FlowwrightExtension/agent_bridge.extension.json` 即可加载。
+`<Project>/Plugins/AgentBridge/FlowwrightExtension/agent_bridge.extension.json` 即可加载；
+不使用 Flowwright 的项目不需要安装或加载本目录。
 
-版本下限（随 0.4.1 收紧）：`flowwright>=0.4.1,<1` 且 `flowwright-unreal>=0.1.1,<1`。中间层
-0.1.1 才改为依赖 core 0.4.1，扩展在此之上提供 adapter/host profile/provider；manifest 的
-`api_version` / `min_api_version` 保持 `"5"`（0.4.1 是 additive 版本，API 未变）。
+版本下限：`flowwright>=0.4.2,<1`（manifest/descriptor 使用 API 6）。扩展随 AgentBridge
+同仓发布，Python 包 `agent_bridge_flowwright.__version__` 与 `AgentBridge.uplugin`
+`VersionName`、sidecar `SERVER_VERSION` 对齐，不再单独维护中间层版本。
 `FlowwrightExtension/requirements.txt` 记录 Python 侧下限，`tests/test_extension.py`
-的 `DependencyTests` 会校验已安装 core/中间层版本满足该下限。
+的 `DependencyTests` 会校验已安装 core 版本满足该下限。
 
-扩展单测（需要 Flowwright 与 `flowwright-unreal` 可用）：
+扩展单测：
 
 ```bash
 cd FlowwrightExtension
@@ -836,15 +839,15 @@ UMG 的布局有一半不在代码里：锚点、槽位对齐、内边距、行�
   `strict`（默认）/`warn`/`off`；报告新增 `mutatedTools`、`unattributedMutations`、
   `hasUnattributedMutations`。`batch` 子调用逐个记录，`dryRun` 不计入，`run_python`/
   `editor_exec` 或未知写工具若无法提取包/文件参数会进入不可归因集合，由 dirty guard 按策略处理。
-- **资产安全策略**：provider target `asset_policy` 由 `flowwright-unreal` 统一实现
-  （`warm`/`cold`/`read_only`），AgentBridge 扩展只透传/校验；不实现资产回滚。
+- **资产安全策略**：provider target `asset_policy` 由 `FlowwrightExtension/agent_bridge_flowwright/provider.py`
+  统一实现（`warm`/`cold`/`read_only`）；不实现资产回滚。
 - **多实例 slot 与 sidecar 路由**：编辑器启动参数 `-AgentBridgeSlot=<slot>` 会写入 `Saved/AgentBridge/instance-<pid>.json`
   的 `slot` 字段，供项目暖池按 slot 发现/复用多个编辑器；sidecar 用 `--slot <slot>` 或环境变量
   `AGENT_BRIDGE_SLOT` 显式路由到目标实例，未指定且多实例时仍报冲突（列出 slot 与路由方法），
   指定的 slot 不存在时返回明确错误；无 `slot` 字段的旧实例按 `slot-0` 兼容。
 - **工具契约测试**：`FlowwrightExtension/tests/test_tool_contract.py` 交叉校验两个 C++ 模块的工具
-  注册（Editor 的 handler 表 + Runtime 的 `RegisterTool` 调用）、sidecar 与 `flowwright_unreal.bridge`
+  注册（Editor 的 handler 表 + Runtime 的 `RegisterTool` 调用）、sidecar 与 `agent_bridge_flowwright.bridge`
   的工具清单/读写分类/change journal 接线，并对故意漂移的样例断言会报错；
-  `test_sidecar_slot.py` 覆盖多 slot 路由。运行扩展测试需让 `flowwright_unreal` 可导入（GhostTown 的
-  `.venv` 或设置 `PYTHONPATH` 指向 `flowwright-unreal` 仓库），例如
-  `PYTHONPATH=<flowwright-unreal> python -m unittest discover -s FlowwrightExtension/tests -t FlowwrightExtension`。
+  `test_sidecar_slot.py` 覆盖多 slot 路由；`test_extension_runtime.py` 覆盖扩展运行时/驱动/池/Provider。
+  在 `FlowwrightExtension` 目录运行
+  `python -m unittest discover -s tests -t . -v` 即可。

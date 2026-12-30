@@ -7,7 +7,7 @@ import re
 import unittest
 from pathlib import Path
 
-from flowwright_unreal.bridge import (
+from agent_bridge_flowwright.bridge import (
     BRIDGE_TOOL_NAMES,
     CHANGE_JOURNAL_TOOLS,
     LIVE_TOOLS,

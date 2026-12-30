@@ -1,6 +1,6 @@
 {
   "schema": "flowwright.actions/v1",
-  "registry_version": "flowwright-unreal-ue",
+  "registry_version": "agent-bridge-ue",
   "actions": [
     {
       "name": "ue.automation.run",
