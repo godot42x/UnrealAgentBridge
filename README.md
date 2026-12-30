@@ -5,7 +5,7 @@
 > **仓库定位**：本插件是独立 Git 仓库（`github.com/godot42x/UnrealAgentBridge`），以 UE 项目插件的形式安装到
 > `<Project>/Plugins/AgentBridge`。插件本体（C++ + sidecar）只通过 UE Editor API 和窄 JSON/MCP 端点
 > 提供服务，不依赖 Flowwright core、`flowwright-unreal` 或任何特定游戏模块。
-> 同时，本仓库在 `flowwright_extension/` 实现 **Flowwright Unreal 扩展**：它依赖通用中间层
+> 同时，本仓库在 `FlowwrightExtension/` 实现 **Flowwright Unreal 扩展**：它依赖通用中间层
 > `flowwright-unreal`，而不是反过来被中间层引用；依赖方向是 AgentBridge → flowwright-unreal
 > → flowwright core。仓库/产品名已改为 **UnrealAgentBridge**（它专属于 UE），插件/模块/路径等
 > 技术标识保持 `AgentBridge`；完整关系与命名决策见 `flowwright-unreal/docs/relationships.md`。
@@ -97,34 +97,34 @@ Runtime 模块在编辑器宿主默认启动 HTTP 端点、在游戏宿主（`-g
 
 是否把模块编进发行包（Shipping）由项目的打包配置 / `.uproject` 插件列表决定。
 
-## Flowwright extension（`flowwright_extension/`）
+## Flowwright extension（`FlowwrightExtension/`）
 
 本仓库除 UE 插件外，还实现 Flowwright 的 Unreal 扩展：
 
 | 路径 | 作用 |
 |---|---|
-| `flowwright_extension/agent_bridge.extension.json` | Flowwright extension manifest（id `agent_bridge`，provider id `unreal`） |
-| `flowwright_extension/agent_bridge_flowwright/bridge.py` | `AgentBridgeAdapter`：sidecar 校验、HTTP `/agent/invoke`、readonly MCP、dirty guard |
-| `flowwright_extension/agent_bridge_flowwright/host.py` | `AgentBridgeHostDriver`：`Saved/AgentBridge` 实例发现、`-AgentBridgeSlot`、`AGENT_BRIDGE_ENGINE` |
-| `flowwright_extension/agent_bridge_flowwright/provider.py` | `AgentBridgeProvider(UnrealProvider)`，注入 adapter 并指定 reaper driver |
-| `flowwright_extension/agent_bridge_flowwright/actions.py` | 复用 `flowwright_unreal.actions.registry.create_registry` |
-| `flowwright_extension/agent_bridge.provider.json` / `unreal.actions.json` | provider descriptor 与 `ue.*` Action 快照 |
+| `FlowwrightExtension/agent_bridge.extension.json` | Flowwright extension manifest（id `agent_bridge`，provider id `unreal`） |
+| `FlowwrightExtension/agent_bridge_flowwright/bridge.py` | `AgentBridgeAdapter`：sidecar 校验、HTTP `/agent/invoke`、readonly MCP、dirty guard |
+| `FlowwrightExtension/agent_bridge_flowwright/host.py` | `AgentBridgeHostDriver`：`Saved/AgentBridge` 实例发现、`-AgentBridgeSlot`、`AGENT_BRIDGE_ENGINE` |
+| `FlowwrightExtension/agent_bridge_flowwright/provider.py` | `AgentBridgeProvider(UnrealProvider)`，注入 adapter 并指定 reaper driver |
+| `FlowwrightExtension/agent_bridge_flowwright/actions.py` | 复用 `flowwright_unreal.actions.registry.create_registry` |
+| `FlowwrightExtension/agent_bridge.provider.json` / `unreal.actions.json` | provider descriptor 与 `ue.*` Action 快照 |
 
 依赖关系：`AgentBridge` 扩展 → `flowwright-unreal`（通用 UE 中间层）→ `flowwright` core。
 `flowwright-unreal` 不引用本仓库，也不包含 AgentBridge 的 adapter、路径或 provider 工厂。
 新 UE 项目在 workspace 的 `extensions.paths` 加入
-`<Project>/Plugins/AgentBridge/flowwright_extension/agent_bridge.extension.json` 即可加载。
+`<Project>/Plugins/AgentBridge/FlowwrightExtension/agent_bridge.extension.json` 即可加载。
 
 版本下限（随 0.4.1 收紧）：`flowwright>=0.4.1,<1` 且 `flowwright-unreal>=0.1.1,<1`。中间层
 0.1.1 才改为依赖 core 0.4.1，扩展在此之上提供 adapter/host profile/provider；manifest 的
 `api_version` / `min_api_version` 保持 `"5"`（0.4.1 是 additive 版本，API 未变）。
-`flowwright_extension/requirements.txt` 记录 Python 侧下限，`tests/test_extension.py`
+`FlowwrightExtension/requirements.txt` 记录 Python 侧下限，`tests/test_extension.py`
 的 `DependencyTests` 会校验已安装 core/中间层版本满足该下限。
 
 扩展单测（需要 Flowwright 与 `flowwright-unreal` 可用）：
 
 ```bash
-cd flowwright_extension
+cd FlowwrightExtension
 python -m pip install -r requirements.txt
 python -m unittest discover -s tests -t . -v
 ```
@@ -842,9 +842,9 @@ UMG 的布局有一半不在代码里：锚点、槽位对齐、内边距、行�
   的 `slot` 字段，供项目暖池按 slot 发现/复用多个编辑器；sidecar 用 `--slot <slot>` 或环境变量
   `AGENT_BRIDGE_SLOT` 显式路由到目标实例，未指定且多实例时仍报冲突（列出 slot 与路由方法），
   指定的 slot 不存在时返回明确错误；无 `slot` 字段的旧实例按 `slot-0` 兼容。
-- **工具契约测试**：`flowwright_extension/tests/test_tool_contract.py` 交叉校验两个 C++ 模块的工具
+- **工具契约测试**：`FlowwrightExtension/tests/test_tool_contract.py` 交叉校验两个 C++ 模块的工具
   注册（Editor 的 handler 表 + Runtime 的 `RegisterTool` 调用）、sidecar 与 `flowwright_unreal.bridge`
   的工具清单/读写分类/change journal 接线，并对故意漂移的样例断言会报错；
   `test_sidecar_slot.py` 覆盖多 slot 路由。运行扩展测试需让 `flowwright_unreal` 可导入（GhostTown 的
   `.venv` 或设置 `PYTHONPATH` 指向 `flowwright-unreal` 仓库），例如
-  `PYTHONPATH=<flowwright-unreal> python -m unittest discover -s flowwright_extension/tests -t flowwright_extension`。
+  `PYTHONPATH=<flowwright-unreal> python -m unittest discover -s FlowwrightExtension/tests -t FlowwrightExtension`。
